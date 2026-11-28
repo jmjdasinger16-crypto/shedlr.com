@@ -16,7 +16,7 @@ const touch = (name, value) => {
 };
 
 const base = "https://shedlr.com";
-const price = "$399/month";
+const price = "$799/month";
 const esc = value => String(value).replace(/[&<>"']/g, c => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
 })[c]);
@@ -91,7 +91,7 @@ function renderProgram(p) {
   return layout({title, description, slug, signup, structured:{
     "@context":"https://schema.org", "@type":"Service", name:`${label} lead generation and local SEO`,
     url:`${base}/leads/${slug}.html`, provider:{"@type":"Organization",name:"Shedlr",url:base},
-    offers:{"@type":"Offer",price:"399.00",priceCurrency:"USD",description:"$399 per month",url:`${base}/contact.html?category=${id}#order-form`}
+    offers:{"@type":"Offer",price:"799.00",priceCurrency:"USD",description:"$799 per month",url:`${base}/contact.html?category=${id}#order-form`}
   }, body:`<section class="page-hero"><div class="wrap">
   ${breadcrumb(label, group)}
   <div class="page-hero-grid">
