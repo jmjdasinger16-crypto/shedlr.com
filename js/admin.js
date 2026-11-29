@@ -558,8 +558,9 @@ async function loadAdminLeadNotes(leadId){
   try{
     const res=await api(`/api/admin/leads/${leadId}/notes`);
     const notes=res.notes||[];
+    const canDelete=document.body.dataset.role==='admin';
     list.innerHTML=notes.length
-      ? notes.map(n=>`<div class="note-item"><strong>${esc(n.author==='shedlr_follow_up'?'Shedlr follow-up prep':n.author==='shedlr_attempt'?'Team contact log':n.author==='business'?`Business${n.company_name?` · ${n.company_name}`:''}`:'Admin')}</strong><div>${esc(n.content)}</div><div class="meta">${fmt(n.created_at)}</div></div>`).join('')
+      ? notes.map(n=>`<div class="note-item"><strong>${esc(n.author==='shedlr_follow_up'?'Shedlr follow-up prep':n.author==='shedlr_attempt'?'Team contact log':n.author==='business'?`Business${n.company_name?` · ${n.company_name}`:''}`:'Admin')}</strong><div>${esc(n.content)}</div><div class="meta">${fmt(n.created_at)}</div>${canDelete?`<button type="button" class="danger" style="margin-top:6px" data-delete-lead-note="${n.id}" data-lead-id="${leadId}">Delete note</button>`:''}</div>`).join('')+(canDelete&&notes.length>1?`<button type="button" class="danger" style="margin-top:8px" data-delete-all-lead-notes="${leadId}">Delete all ${notes.length} notes</button>`:'')
       :'<p class="empty-hint">No notes yet.</p>';
   }catch(error){list.innerHTML=`<p class="empty-hint">${esc(error.message)}</p>`;}
 }
@@ -2088,4 +2089,18 @@ document.querySelectorAll('input[type="password"]').forEach(input=>{
     if(input.type==='password'){input.type='text';toggle.innerHTML='\u25CD';}else{input.type='password';toggle.innerHTML='\u25C9';}
   });
   wrapper.appendChild(toggle);
+});
+
+/* Owner-only note deletion from the lead detail view. */
+document.addEventListener('click',async event=>{
+  const one=event.target.closest('[data-delete-lead-note]');
+  const all=event.target.closest('[data-delete-all-lead-notes]');
+  if(!one&&!all)return;
+  const leadId=one?one.dataset.leadId:all.dataset.deleteAllLeadNotes;
+  const message=one?'Delete this note? This removes it from the client portal too and can\'t be undone.':'Delete every note on this lead? This removes them from client portals too and can\'t be undone.';
+  if(!confirm(message))return;
+  try{
+    await api(`/api/admin/leads/${leadId}/notes${one?`/${one.dataset.deleteLeadNote}`:''}`,{method:'DELETE'});
+    await loadAdminLeadNotes(leadId);
+  }catch(error){alert(error.message);}
 });

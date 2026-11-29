@@ -1423,6 +1423,18 @@ export default {
         const { status, ...body } = await logContactAttempt(env.DB, Number(attemptMatch[1]), data);
         return json(status === 201 ? { success: true, ...body } : body, status);
       }
+      const leadNoteDeleteMatch = url.pathname.match(/^\/api\/admin\/leads\/(\d+)\/notes(?:\/(\d+))?$/);
+      if (request.method === "DELETE" && leadNoteDeleteMatch) {
+        if (session.role !== "admin") return json({ error: "Only the owner admin can delete notes." }, 403);
+        const leadId = Number(leadNoteDeleteMatch[1]);
+        const noteId = leadNoteDeleteMatch[2] ? Number(leadNoteDeleteMatch[2]) : null;
+        const result = noteId
+          ? await env.DB.prepare("DELETE FROM lead_notes WHERE id=? AND lead_id=?").bind(noteId, leadId).run()
+          : await env.DB.prepare("DELETE FROM lead_notes WHERE lead_id=?").bind(leadId).run();
+        const deleted = result.meta?.changes || 0;
+        if (noteId && !deleted) return json({ error: "Note not found." }, 404);
+        return json({ success: true, deleted });
+      }
       const leadNotesAdminMatch = url.pathname.match(/^\/api\/admin\/leads\/(\d+)\/notes$/);
       if (request.method === "GET" && leadNotesAdminMatch) { const leadId = Number(leadNotesAdminMatch[1]); const notes = await env.DB.prepare(`SELECT ln.id, ln.author, ln.content, ln.created_at, ln.updated_at, b.company_name, b.name AS business_name FROM lead_notes ln LEFT JOIN businesses b ON b.id = ln.business_id WHERE ln.lead_id=? ORDER BY ln.created_at DESC LIMIT 200`).bind(leadId).all(); return json({ notes: notes.results || [] }); }
       return json({ error: "Not found" }, 404);
