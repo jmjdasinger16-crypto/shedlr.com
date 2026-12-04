@@ -805,10 +805,12 @@ function bytesToBase64(bytes) {
   return btoa(binary);
 }
 
+const CAREER_ROLES = ["Business Account Manager", "Vice President of Sales"];
+
 async function handleCareerApplication(request, env) {
   let form; try { form = await request.formData(); } catch { return json({ error: "Invalid submission." }, 400); }
   if (clean(form.get("website"), 200)) return json({ success: true }, 201); /* honeypot */
-  const app = { name: clean(form.get("name"), 120), phone: clean(form.get("phone"), 40), email: clean(form.get("email"), 254).toLowerCase(), role: "Business Account Manager" };
+  const app = { name: clean(form.get("name"), 120), phone: clean(form.get("phone"), 40), email: clean(form.get("email"), 254).toLowerCase(), role: CAREER_ROLES.includes(clean(form.get("role"), 80)) ? clean(form.get("role"), 80) : "Business Account Manager" };
   if (!app.name) return json({ error: "Please enter your name." }, 400);
   if (!validPhone(app.phone)) return json({ error: "Please enter a valid phone number." }, 400);
   if (!validEmail(app.email)) return json({ error: "Please enter a valid email address." }, 400);
