@@ -604,6 +604,64 @@ function subscriptionEftCents(sub, atSec, prefer, chargesByCustomer) {
   return subscriptionListAmountCents(sub, atSec);
 }
 
+/* Remaining (non-canceled) subscriptions with their pre-discount list price, the discount on
+   them, and what they bill after the discount. Owner-only; read-only against Stripe. */
+const REMAINING_SUB_STATUSES = new Set(["active", "past_due", "trialing", "unpaid", "incomplete"]);
+const monthlyFactor = (price) => {
+  const rec = price && price.recurring; if (!rec) return 1;
+  const n = Number(rec.interval_count || 1);
+  return { day: 365 / 12 / n, week: 52 / 12 / n, month: 1 / n, year: 1 / (12 * n) }[rec.interval] ?? 1;
+};
+const describeCoupon = (c) => !c ? null : `${c.name || c.id}: ${c.percent_off != null && c.percent_off !== "" ? `${Number(c.percent_off)}% off` : `$${(Number(c.amount_off || 0) / 100).toFixed(2)} off`} (${c.duration}${c.duration === "repeating" && c.duration_in_months ? `, ${c.duration_in_months} mo` : ""})`;
+
+async function buildSubscriptionsReport(env) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const [subRes, matchBusiness] = await Promise.all([
+    stripeListAll(env, "subscriptions", [["status", "all"], ["expand[]", "data.customer"], ["expand[]", "data.discount.coupon"]], 10),
+    loadBusinessMatcher(env, { withSales: true })
+  ]);
+  const allowed = await loadAllowedPriceIds(env).catch(() => null);
+  const rows = [];
+  for (const sub of subRes.items) {
+    if (!REMAINING_SUB_STATUSES.has(sub.status)) continue;
+    const items = sub.items && Array.isArray(sub.items.data) ? sub.items.data : [];
+    if (allowed && !items.some((i) => allowed.has(stripeId(i.price)))) continue;
+    let listCents = 0; let monthlyListCents = 0; let interval = null;
+    for (const item of items) {
+      const amt = Number((item.price && (item.price.unit_amount ?? item.price.amount)) || item.amount || 0) * (item.quantity || 1);
+      listCents += amt; monthlyListCents += amt * monthlyFactor(item.price);
+      if (!interval && item.price && item.price.recurring) interval = `${item.price.recurring.interval_count > 1 ? item.price.recurring.interval_count + " " : ""}${item.price.recurring.interval}`;
+    }
+    const discountedCents = subscriptionListAmountCents(sub, nowSec);
+    const email = normEmail((sub.customer && sub.customer.email) || "");
+    const customerId = stripeId(sub.customer);
+    const coupon = sub.discount && sub.discount.coupon;
+    const periodEnd = sub.current_period_end || (items[0] && items[0].current_period_end) || null;
+    rows.push({
+      subscription_id: sub.id, status: sub.status, customer_id: customerId, email,
+      name: (sub.customer && sub.customer.name) || null,
+      created_at: isoFromUnix(sub.created), next_billing_at: isoFromUnix(periodEnd),
+      cancel_at_period_end: Boolean(sub.cancel_at_period_end), cancel_at: isoFromUnix(sub.cancel_at),
+      interval, list_cents: listCents, monthly_list_cents: Math.round(monthlyListCents),
+      discount: describeCoupon(coupon), discount_active: Boolean(sub.discount && discountActiveAt(sub.discount, nowSec)),
+      discounted_cents: discountedCents,
+      business: matchBusiness(customerId, email)
+    });
+  }
+  rows.sort((a, b) => b.monthly_list_cents - a.monthly_list_cents);
+  return {
+    generated_at: new Date().toISOString(), currency: "usd", truncated: subRes.truncated,
+    totals: {
+      subscriptions: rows.length,
+      monthly_list_cents: sumBy(rows, (r) => r.monthly_list_cents),
+      annual_list_cents: sumBy(rows, (r) => r.monthly_list_cents) * 12,
+      discounted_cents: sumBy(rows, (r) => r.discounted_cents),
+      by_status: rows.reduce((acc, r) => { acc[r.status] = (acc[r.status] || 0) + 1; return acc; }, {})
+    },
+    subscriptions: rows
+  };
+}
+
 async function buildStripeReport(env, range) {
   const { fromSec, toSec } = range;
   const matchBusiness = await loadBusinessMatcher(env, { withSales: true });
@@ -1124,6 +1182,13 @@ export default {
           referrers: referrers.results || [],
           daily: daily.results || []
         });
+      }
+      /* Remaining subscriptions with pre-discount values: owner-only, read-only. */
+      if (request.method === "GET" && url.pathname === "/api/admin/stripe-subscriptions") {
+        if (session.role !== "admin") return json({ error: "Your account does not have permission for this action." }, 403);
+        if (!env.STRIPE_SECRET_KEY) return json({ error: "Stripe is not configured. Add STRIPE_SECRET_KEY to the shedlr-api Worker." }, 503);
+        try { return json(await buildSubscriptionsReport(env)); }
+        catch (error) { return json({ error: `Stripe error: ${error.message}` }, 502); }
       }
       /* Stripe reports: full gross-to-net report is owner-only; the sign-up list is shared with BAM. */
       if (request.method === "GET" && (url.pathname === "/api/admin/stripe-report" || url.pathname === "/api/admin/stripe-signups")) {
