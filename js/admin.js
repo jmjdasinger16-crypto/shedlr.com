@@ -760,6 +760,8 @@ function syncBizLeadSelectionUi(){
   const status=$('[data-business-leads-selection-status]');
   const selectAll=$('[data-business-leads-select-all]');
   if(button){button.hidden=count===0;button.textContent=count?`Delete ${count} selected`:'Delete selected';}
+  const exportBtn=$('[data-business-leads-export]');
+  if(exportBtn&&!exportBtn.disabled)exportBtn.textContent=count?`Export ${count} selected to CSV`:(renderedBizLeadIds.length>=200?'Export all to CSV':`Export all ${renderedBizLeadIds.length} to CSV`);
   if(status&&!status.dataset.busy){
     status.textContent=count?`${count} of ${renderedBizLeadIds.length} assigned lead${renderedBizLeadIds.length===1?'':'s'} selected. Shift-click a checkbox to select a range.`:'';
   }
@@ -799,6 +801,36 @@ $('[data-business-leads-select-all]')?.addEventListener('change',event=>{
   lastClickedBizLeadId=null;
   syncBizLeadSelectionUi();
 });
+
+/* Owner-only: download this business's leads as CSV. Exports the ticked leads, or every
+   assigned lead (no 200-row display cap) when nothing is ticked. */
+async function exportBusinessLeadsCsv(){
+  const button=$('[data-business-leads-export]');
+  const status=$('[data-business-leads-selection-status]');
+  if(!button||!activeBusiness)return;
+  const ids=renderedBizLeadIds.filter(id=>selectedBizLeadIds.has(id));
+  const query=ids.length?`?ids=${ids.join(',')}`:'';
+  const label=button.textContent;
+  button.disabled=true;button.textContent='Exporting…';
+  try{
+    const response=await fetch(`/api/admin/businesses/${activeBusiness.id}/leads/export${query}`,{credentials:'same-origin'});
+    if(response.status===401){showLogin();throw new Error('Your session has expired. Please sign in again.');}
+    if(!response.ok){const data=await response.json().catch(()=>({}));throw new Error(data.error||`Export failed with status ${response.status}.`);}
+    const blob=await response.blob();
+    const name=(response.headers.get('content-disposition')||'').match(/filename="([^"]+)"/)?.[1]||`shedlr-leads-${activeBusiness.id}.csv`;
+    const link=document.createElement('a');
+    link.href=URL.createObjectURL(blob);link.download=name;
+    document.body.appendChild(link);link.click();link.remove();
+    setTimeout(()=>URL.revokeObjectURL(link.href),2000);
+    const count=Number(response.headers.get('x-lead-count')||0);
+    if(status&&!status.dataset.busy)status.textContent=`CSV downloaded with ${count.toLocaleString()} lead${count===1?'':'s'}.`;
+  }catch(error){
+    if(status)status.textContent=error.message;
+  }finally{
+    button.disabled=false;button.textContent=label;
+  }
+}
+$('[data-business-leads-export]')?.addEventListener('click',exportBusinessLeadsCsv);
 
 async function deleteSelectedBusinessLeads(){
   const button=$('[data-business-leads-delete-selected]');

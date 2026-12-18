@@ -2,6 +2,7 @@ import { handleBamTraining } from "./bam-training.js";
 import { addRecentFollowUpNotes } from "./lead-follow-up.mjs";
 import { addDailyContactLogs, isDailyRunTime } from "./demo-contact-logs.mjs";
 import { logContactAttempt, getPortalActivity } from "./lead-activity.mjs";
+import { exportBusinessLeads, exportFilename } from "./lead-export.mjs";
 import { programs, categoryIds as CATEGORIES, categoryLabels as CATEGORY_LABELS, bamCategories as BAM_CATEGORIES } from "./category-programs.mjs";
 
 const SESSION_COOKIE = "shedlr_admin";
@@ -1126,6 +1127,15 @@ export default {
       if (session.role === "retention" && !RETENTION_ALLOWED) return json({ error: "Your account does not have permission for this action." }, 403);
       if (session.role !== "admin" && session.role !== "staff" && session.role !== "retention" && session.role !== "bam") return json({ error: "Your account does not have permission for this action." }, 403);
       if (request.method === "GET" && url.pathname === "/api/admin/session") return json({ role: session.role });
+      /* Owner-only: download every lead assigned to one business as CSV (optional ?ids=1,2,3 for a selection). */
+      const leadExportMatch = url.pathname.match(/^\/api\/admin\/businesses\/(\d+)\/leads\/export$/);
+      if (request.method === "GET" && leadExportMatch) {
+        if (session.role !== "admin") return json({ error: "Only the owner admin can export leads." }, 403);
+        const ids = clean(url.searchParams.get("ids"), 20000).split(",").map(v => v.trim()).filter(v => /^\d+$/.test(v));
+        const result = await exportBusinessLeads(env.DB, Number(leadExportMatch[1]), { ids, categoryLabels: CATEGORY_LABELS });
+        if (result.status !== 200) return json({ error: result.error }, result.status);
+        return new Response(result.csv, { status: 200, headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename="${exportFilename(result.business)}"`, "cache-control": "no-store", "x-lead-count": String(result.count) } });
+      }
       if (request.method === "GET" && url.pathname === "/api/admin/dashboard") {
         const now = new Date(); const defaultFrom = new Date(now.getTime() - 30 * 86400000); const fromRaw = url.searchParams.get("from"); const toRaw = url.searchParams.get("to"); const fromDate = fromRaw ? new Date(fromRaw) : defaultFrom; const toDate = toRaw ? new Date(toRaw) : now;
         if (Number.isNaN(fromDate.getTime()) || Number.isNaN(toDate.getTime())) return json({ error: "Invalid date range." }, 400); if (fromDate > toDate) return json({ error: "The start date must be before the end date." }, 400); const from = fromDate.toISOString(); const to = toDate.toISOString();

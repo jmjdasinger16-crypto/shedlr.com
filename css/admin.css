@@ -84,6 +84,8 @@ tr.sales-inactive td{color:#8993a0}
 .biz-leads-select-all{display:flex!important;align-items:center;gap:8px;font-size:13px!important;font-weight:700!important;text-transform:none!important;letter-spacing:0!important;margin:0!important;cursor:pointer}
 .biz-leads-select-all input,.biz-lead-check input{width:18px!important;height:18px;margin:0;cursor:pointer;accent-color:#0b1f33}
 .biz-leads-toolbar .zone-btn{padding:9px 14px;font-size:13px}
+.biz-leads-actions{display:flex;gap:8px;flex-wrap:wrap}
+.biz-leads-actions [hidden]{display:none!important}
 .biz-leads-toolbar .zone-btn:disabled{opacity:.55;cursor:progress}
 .biz-leads-status{margin:0 0 8px;font-size:13px;color:#5a6a7a}
 .biz-leads-status:empty{display:none}
