@@ -43,11 +43,11 @@ test("owner can bulk export every lead assigned to a business as CSV", async t =
   const bytes = Buffer.from(await res.arrayBuffer());
   assert.deepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
   const csv = bytes.subarray(3).toString("utf8");
-  assert.ok(csv.startsWith("Lead ID,First Name,Last Name,Email,Phone,Category"));
+  assert.ok(csv.startsWith("First Name,Last Name,Phone,Email,Gender,Date of Birth,Type,Company,Address,City,State,Zip Code,County,Notes,Shedlr Lead ID,Source,Submitted,Assigned\r\n"));
   // Leads saved before the split are divided at the first space.
-  assert.ok(csv.includes("\r\n3,Lead,3,l3@example.com,"));
+  assert.ok(csv.includes("\r\nLead,3,806-555-0100,l3@example.com,,,Roofing,,,Lubbock,TX,,,"));
   assert.equal(csv.trim().split("\r\n").length, 251);
-  assert.ok(csv.includes('1,"Smith,","""Jo""",l1@example.com'));
+  assert.ok(csv.includes('\r\n"Smith,","""Jo""",806-555-0100,l1@example.com'));
   assert.ok(csv.includes("'=HYPERLINK"));
   assert.ok(csv.includes("Called, left VM"));
   assert.ok(!csv.includes("l251@example.com"));
@@ -68,5 +68,5 @@ test("owner can bulk export every lead assigned to a business as CSV", async t =
   assert.deepEqual(bulk.results.map(r => r.success), [true, false, true]);
   assert.equal(bulk.results[1].error, "Last name is required.");
   const mine = Buffer.from(await (await get(`/api/admin/businesses/1/leads/export?ids=${created.lead_id}`, owner)).arrayBuffer()).subarray(3).toString("utf8");
-  assert.ok(mine.includes(`${created.lead_id},Mary Ann,De La Cruz,mary@example.com`));
+  assert.ok(mine.includes("\r\nMary Ann,De La Cruz,,mary@example.com,"));
 });
