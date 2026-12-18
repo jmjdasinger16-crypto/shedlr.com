@@ -247,32 +247,31 @@ async function saveEvent(env, request, data) {
       request.headers.get("CF-Connecting-IP"), clean(request.headers.get("User-Agent"),500), referrer).run();
 }
 
-async function saveOrderLead(env, request, data) {
+/* A website contact-form submission is an inquiry, not an order: it carries no quantity
+   or price and never counts toward revenue. It becomes a paid order only when the
+   matching Stripe checkout completes (see provisionBusinessFromCheckout). */
+async function saveInquiry(env, request, data) {
   const now = new Date().toISOString();
   const category = clean(data.category, 60);
-  const quantity = Math.max(1, Math.min(10000, Number(data.quantity) || 0));
-  const unitPriceCents = getCategoryPriceCents(category);
-  const totalCents = quantity * unitPriceCents;
   const result = await env.DB.prepare(`INSERT INTO lead_orders
     (business_name, name, email, phone, category, lead_type, zip, quantity, unit_price_cents, total_cents, status, message, submitted_at, ip_address, user_agent)
-    VALUES (?,?,?,?,?,?,?,?,?,?, 'pending_payment', ?, ?, ?, ?)`)
+    VALUES (?,?,?,?,?,?,?,0,0,0, 'inquiry', ?, ?, ?, ?)`)
     .bind(clean(data.company || data.business_name, 200), clean(data.name, 120), clean(data.email, 254).toLowerCase(),
       clean(data.phone, 40), category, clean(data.lead_type, 40), clean(data.zip, 10).replace(/\D/g, "").slice(0, 5),
-      quantity, unitPriceCents, totalCents,
       clean(data.message, 4000), now, request.headers.get("CF-Connecting-IP"),
       clean(request.headers.get("User-Agent"), 500)).run();
   return result.meta?.last_row_id;
 }
 
-async function notify(env, order) {
+async function notify(env, inquiry) {
   try {
     if (env.EMAIL) {
       await env.EMAIL.send({
         /* Must be a destination address verified in this account's Email Routing,
            otherwise Cloudflare rejects it with E_RECIPIENT_NOT_ALLOWED. */
-        from: "Shedlr Orders <notifications@liferise.cc>", to: env.INTERNAL_ALERT_EMAIL || "support@liferise.cc", replyTo: order.email,
-        subject: `New Shedlr order — ${order.name} (${order.quantity} ${order.category} leads)`,
-        text: `Name: ${order.name}\nEmail: ${order.email}\nPhone: ${order.phone}\nBusiness: ${order.business_name || '(none)'}\nCategory: ${order.category}\nLead Type: ${order.lead_type || '(not specified)'}\nZIP: ${order.zip || '(not specified)'}\nQuantity: ${order.quantity}\nTotal: $${(order.total_cents / 100).toFixed(2)}\nMessage: ${order.message || '(none)'}`
+        from: "Shedlr Inquiries <notifications@liferise.cc>", to: env.INTERNAL_ALERT_EMAIL || "support@liferise.cc", replyTo: inquiry.email,
+        subject: `New Shedlr inquiry — ${inquiry.name || inquiry.email}${inquiry.category ? ` (${inquiry.category})` : ""}`,
+        text: `Name: ${inquiry.name || '(none)'}\nEmail: ${inquiry.email}\nPhone: ${inquiry.phone}\nBusiness: ${inquiry.business_name || '(none)'}\nCategory: ${inquiry.category || '(not specified)'}\nLead Type: ${inquiry.lead_type || '(not specified)'}\nZIP: ${inquiry.zip || '(not specified)'}\nMessage: ${inquiry.message || '(none)'}\n\nThis is an inquiry, not a payment. It becomes a paid order only if the customer completes Stripe checkout.`
       });
     }
   } catch (error) { console.error("Email notification failed", error); }
@@ -301,8 +300,12 @@ async function provisionBusinessFromCheckout(env, session) {
   if (!order) order = await env.DB.prepare("SELECT * FROM lead_orders WHERE email=? ORDER BY id DESC LIMIT 1").bind(email).first();
 
   if (order && order.status !== "refunded") {
-    await env.DB.prepare("UPDATE lead_orders SET status='paid', stripe_session_id=COALESCE(stripe_session_id,?), stripe_payment_intent=COALESCE(stripe_payment_intent,?), paid_at=COALESCE(paid_at,?) WHERE id=?")
-      .bind(session.id || null, session.payment_intent || null, now, order.id).run();
+    /* An inquiry turns into a paid order here. Inquiries carry no price, so the order
+       takes the amount Stripe actually collected; existing orders keep their total. */
+    const paidCents = Math.max(0, Math.round(Number(session.amount_total) || 0));
+    const fromInquiry = order.status === "inquiry";
+    await env.DB.prepare("UPDATE lead_orders SET status='paid', total_cents=?, unit_price_cents=?, stripe_session_id=COALESCE(stripe_session_id,?), stripe_payment_intent=COALESCE(stripe_payment_intent,?), paid_at=COALESCE(paid_at,?), updated_at=? WHERE id=?")
+      .bind(fromInquiry ? paidCents : order.total_cents, fromInquiry ? paidCents : order.unit_price_cents, session.id || null, session.payment_intent || null, now, now, order.id).run();
   }
 
   const name = clean(session.customer_details?.name || "", 120) || order?.name || null;
@@ -1010,13 +1013,14 @@ export default {
       if (order.category && !CATEGORIES.includes(order.category)) return json({ error: "Please select a valid lead category." }, 400);
       if (order.lead_type && !LEAD_TYPES.includes(order.lead_type)) return json({ error: "Please select a valid lead type." }, 400);
 
-      const id = await saveOrderLead(env, request, order);
-      const orderRecord = { ...order, total_cents: order.quantity * getCategoryPriceCents(order.category), unit_price_cents: getCategoryPriceCents(order.category), business_name: order.company };
+      /* Contact-form submissions are inquiries. The id is still returned as order_id so the
+         Stripe Payment Link can carry it in client_reference_id and convert it on payment. */
+      const id = await saveInquiry(env, request, order);
       ctx.waitUntil(Promise.all([
-        notify(env, orderRecord),
-        saveEvent(env, request, { event_name: "order_submitted", page_path: clean(data.page_path,500), session_id: clean(data.session_id,120), order_id: id, metadata: { category: order.category, quantity: order.quantity } })
+        notify(env, { ...order, business_name: order.company }),
+        saveEvent(env, request, { event_name: "order_submitted", page_path: clean(data.page_path,500), session_id: clean(data.session_id,120), order_id: id, metadata: { category: order.category, kind: "inquiry" } })
       ]));
-      return json({ success: true, order_id: id, message: "Thank you. Your order has been received. You will get a payment link by email shortly, and once payment is processed, our team will begin verifying leads for you." }, 201);
+      return json({ success: true, order_id: id, inquiry_id: id, message: "Thank you. Your inquiry has been received. Our team will follow up shortly." }, 201);
     }
 
     /* Post-checkout self-activation. Stripe redirects the buyer here with their own
@@ -1090,7 +1094,7 @@ export default {
         await env.DB.prepare("UPDATE businesses SET name=?, phone=?, company_name=?, address=?, updated_at=? WHERE id=?").bind(name, phone, companyName, address, now, business.id).run();
         return json({ success: true, business: { id: business.id, email: business.email, name, phone, company_name: companyName, address, preferred_category: business.preferred_category, status: business.status, leads_locked: isLeadsLocked(business) } });
       }
-      if (request.method === "GET" && url.pathname === "/api/portal/orders") { const orders = await env.DB.prepare("SELECT id, category, quantity, unit_price_cents, total_cents, status, paid_at, created_at, fulfilled_leads FROM lead_orders WHERE email=? ORDER BY created_at DESC LIMIT 200").bind(business.email).all(); return json({ orders: orders.results || [] }); }
+      if (request.method === "GET" && url.pathname === "/api/portal/orders") { const orders = await env.DB.prepare("SELECT id, category, quantity, unit_price_cents, total_cents, status, paid_at, created_at, fulfilled_leads FROM lead_orders WHERE email=? AND status<>'inquiry' ORDER BY created_at DESC LIMIT 200").bind(business.email).all(); return json({ orders: orders.results || [] }); }
       /* Killswitch: every lead read/write from the client portal is blocked while it is on. */
       if (isLeadsLocked(business) && url.pathname.startsWith("/api/portal/leads")) {
         if (request.method === "GET" && url.pathname === "/api/portal/leads") return json({ leads: [], leads_locked: true, message: LEADS_LOCKED_MESSAGE });
@@ -1140,11 +1144,11 @@ export default {
         const now = new Date(); const defaultFrom = new Date(now.getTime() - 30 * 86400000); const fromRaw = url.searchParams.get("from"); const toRaw = url.searchParams.get("to"); const fromDate = fromRaw ? new Date(fromRaw) : defaultFrom; const toDate = toRaw ? new Date(toRaw) : now;
         if (Number.isNaN(fromDate.getTime()) || Number.isNaN(toDate.getTime())) return json({ error: "Invalid date range." }, 400); if (fromDate > toDate) return json({ error: "The start date must be before the end date." }, 400); const from = fromDate.toISOString(); const to = toDate.toISOString();
         const metrics = await env.DB.prepare(`SELECT SUM(CASE WHEN event_name='page_view' THEN 1 ELSE 0 END) visits, COUNT(DISTINCT CASE WHEN event_name='page_view' THEN session_id END) unique_visitors, SUM(CASE WHEN event_name='order_submitted' THEN 1 ELSE 0 END) order_submissions, SUM(CASE WHEN event_name='lead_delivered' THEN 1 ELSE 0 END) leads_delivered FROM site_events WHERE occurred_at >= ? AND occurred_at <= ?`).bind(from, to).first();
-        const orderCount = await env.DB.prepare("SELECT COUNT(*) total, COALESCE(SUM(total_cents),0) revenue_cents, COALESCE(SUM(CASE WHEN status='paid' THEN total_cents ELSE 0 END),0) paid_cents FROM lead_orders WHERE submitted_at >= ? AND submitted_at <= ?").bind(from, to).first();
+        const orderCount = await env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN status<>'inquiry' THEN 1 ELSE 0 END),0) total, COALESCE(SUM(CASE WHEN status='inquiry' THEN 1 ELSE 0 END),0) inquiries, COALESCE(SUM(CASE WHEN status<>'inquiry' THEN total_cents ELSE 0 END),0) revenue_cents, COALESCE(SUM(CASE WHEN status='paid' THEN total_cents ELSE 0 END),0) paid_cents FROM lead_orders WHERE submitted_at >= ? AND submitted_at <= ?").bind(from, to).first();
         const orders = await env.DB.prepare(`SELECT id, business_name, name, email, phone, category, quantity, unit_price_cents, total_cents, status, message, submitted_at, paid_at, fulfilled_leads, stripe_session_id FROM lead_orders WHERE submitted_at >= ? AND submitted_at <= ? ORDER BY submitted_at DESC LIMIT 250`).bind(from, to).all();
         const events = await env.DB.prepare(`SELECT id, event_name, page_path, session_id, business_id, order_id, metadata, occurred_at, referrer FROM site_events WHERE occurred_at >= ? AND occurred_at <= ? ORDER BY occurred_at DESC LIMIT 500`).bind(from, to).all();
         const pages = await env.DB.prepare(`SELECT page_path, SUM(CASE WHEN event_name='page_view' THEN 1 ELSE 0 END) views, COUNT(DISTINCT CASE WHEN event_name='page_view' THEN session_id END) unique_visitors, MAX(occurred_at) last_activity FROM site_events WHERE page_path IS NOT NULL AND page_path <> '' GROUP BY page_path ORDER BY views DESC, last_activity DESC`).all();
-        return json({ metrics: { ...metrics, orders: orderCount?.total || 0, revenue_cents: orderCount?.revenue_cents || 0, paid_cents: orderCount?.paid_cents || 0 }, pages: pages.results || [], orders: orders.results || [], events: events.results || [], range: { from, to } });
+        return json({ metrics: { ...metrics, orders: orderCount?.total || 0, inquiries: orderCount?.inquiries || 0, revenue_cents: orderCount?.revenue_cents || 0, paid_cents: orderCount?.paid_cents || 0 }, pages: pages.results || [], orders: orders.results || [], events: events.results || [], range: { from, to } });
       }
       /* Printable backend report for a date range (admin only). */
       if (request.method === "GET" && url.pathname === "/api/admin/report") {
@@ -1161,9 +1165,9 @@ export default {
         const from = fromDate.toISOString(); const to = toDate.toISOString();
 
         const traffic = await env.DB.prepare(`SELECT SUM(CASE WHEN event_name='page_view' THEN 1 ELSE 0 END) visits, COUNT(DISTINCT CASE WHEN event_name='page_view' THEN session_id END) unique_visitors, SUM(CASE WHEN event_name='order_submitted' THEN 1 ELSE 0 END) order_submissions, SUM(CASE WHEN event_name='lead_delivered' THEN 1 ELSE 0 END) leads_delivered FROM site_events WHERE occurred_at >= ? AND occurred_at <= ?`).bind(from, to).first();
-        const orderTotals = await env.DB.prepare(`SELECT COUNT(*) total_orders, COALESCE(SUM(quantity),0) leads_ordered, COALESCE(SUM(fulfilled_leads),0) leads_fulfilled, COALESCE(SUM(total_cents),0) revenue_cents, COALESCE(SUM(CASE WHEN status='paid' OR status='fulfilling' OR status='completed' THEN total_cents ELSE 0 END),0) paid_cents, COALESCE(SUM(CASE WHEN status='pending_payment' THEN total_cents ELSE 0 END),0) pending_cents, COALESCE(SUM(CASE WHEN status='refunded' THEN total_cents ELSE 0 END),0) refunded_cents FROM lead_orders WHERE submitted_at >= ? AND submitted_at <= ?`).bind(from, to).first();
-        const ordersByStatus = await env.DB.prepare(`SELECT status, COUNT(*) orders, COALESCE(SUM(total_cents),0) revenue_cents FROM lead_orders WHERE submitted_at >= ? AND submitted_at <= ? GROUP BY status ORDER BY revenue_cents DESC`).bind(from, to).all();
-        const ordersByCategory = await env.DB.prepare(`SELECT category, COUNT(*) orders, COALESCE(SUM(quantity),0) leads_ordered, COALESCE(SUM(total_cents),0) revenue_cents FROM lead_orders WHERE submitted_at >= ? AND submitted_at <= ? GROUP BY category ORDER BY revenue_cents DESC`).bind(from, to).all();
+        const orderTotals = await env.DB.prepare(`SELECT COALESCE(SUM(CASE WHEN status<>'inquiry' THEN 1 ELSE 0 END),0) total_orders, COALESCE(SUM(CASE WHEN status='inquiry' THEN 1 ELSE 0 END),0) total_inquiries, COALESCE(SUM(CASE WHEN status<>'inquiry' THEN quantity ELSE 0 END),0) leads_ordered, COALESCE(SUM(fulfilled_leads),0) leads_fulfilled, COALESCE(SUM(CASE WHEN status<>'inquiry' THEN total_cents ELSE 0 END),0) revenue_cents, COALESCE(SUM(CASE WHEN status='paid' OR status='fulfilling' OR status='completed' THEN total_cents ELSE 0 END),0) paid_cents, COALESCE(SUM(CASE WHEN status='pending_payment' THEN total_cents ELSE 0 END),0) pending_cents, COALESCE(SUM(CASE WHEN status='refunded' THEN total_cents ELSE 0 END),0) refunded_cents FROM lead_orders WHERE submitted_at >= ? AND submitted_at <= ?`).bind(from, to).first();
+        const ordersByStatus = await env.DB.prepare(`SELECT status, COUNT(*) orders, COALESCE(SUM(CASE WHEN status<>'inquiry' THEN total_cents ELSE 0 END),0) revenue_cents FROM lead_orders WHERE submitted_at >= ? AND submitted_at <= ? GROUP BY status ORDER BY revenue_cents DESC`).bind(from, to).all();
+        const ordersByCategory = await env.DB.prepare(`SELECT category, COUNT(*) orders, COALESCE(SUM(quantity),0) leads_ordered, COALESCE(SUM(total_cents),0) revenue_cents FROM lead_orders WHERE submitted_at >= ? AND submitted_at <= ? AND status<>'inquiry' GROUP BY category ORDER BY revenue_cents DESC`).bind(from, to).all();
         const orders = await env.DB.prepare(`SELECT id, business_name, name, email, phone, category, quantity, unit_price_cents, total_cents, status, fulfilled_leads, submitted_at, paid_at FROM lead_orders WHERE submitted_at >= ? AND submitted_at <= ? ORDER BY submitted_at DESC LIMIT 1000`).bind(from, to).all();
         const leadTotals = await env.DB.prepare(`SELECT COUNT(*) total_leads FROM leads WHERE submitted_at >= ? AND submitted_at <= ?`).bind(from, to).first();
         const leadsByCategory = await env.DB.prepare(`SELECT category, COUNT(*) leads FROM leads WHERE submitted_at >= ? AND submitted_at <= ? GROUP BY category ORDER BY leads DESC`).bind(from, to).all();
@@ -1481,7 +1485,7 @@ export default {
       if (request.method === "POST" && assignMatch) { let data; try { data = await request.json(); } catch { return json({ error: "Invalid request body." }, 400); } const leadId = Number(assignMatch[1]); const businessId = Number(data.business_id); const orderId = data.order_id ? Number(data.order_id) : null; if (!businessId) return json({ error: "Business ID is required." }, 400); const lead = await env.DB.prepare("SELECT * FROM leads WHERE id=?").bind(leadId).first(); if (!lead) return json({ error: "Lead not found." }, 404); const business = await findBusinessById(env, businessId); if (!business) return json({ error: "Business not found." }, 404); const existing = await env.DB.prepare("SELECT id FROM lead_assignments WHERE lead_id=? AND business_id=?").bind(leadId, businessId).first(); if (existing) return json({ error: "This lead is already assigned to this business." }, 409); const now = new Date().toISOString(); const result = await env.DB.prepare("INSERT INTO lead_assignments (lead_id, business_id, order_id, status, assigned_at) VALUES (?,?,?,'delivered',?)").bind(leadId, businessId, orderId, now).run(); await env.DB.prepare("UPDATE leads SET status='assigned', assigned_to=?, updated_at=? WHERE id=?").bind(String(businessId), now, leadId).run(); if (orderId) await env.DB.prepare("UPDATE lead_orders SET fulfilled_leads = fulfilled_leads + 1 WHERE id=?").bind(orderId).run(); ctx.waitUntil(saveEvent(env, request, { event_name: "lead_delivered", session_id: "", business_id: businessId, order_id: orderId, metadata: { lead_id: leadId, category: lead.category } })); return json({ success: true, assignment_id: result.meta?.last_row_id }, 201); }
       if (request.method === "GET" && url.pathname === "/api/admin/orders") { const status = clean(url.searchParams.get("status"), 30); const clause = status ? " WHERE status = ?" : ""; const bindings = status ? [status] : []; const orders = await env.DB.prepare(`SELECT * FROM lead_orders${clause} ORDER BY submitted_at DESC LIMIT 500`).bind(...bindings).all(); return json({ orders: orders.results || [] }); }
       const orderMatch = url.pathname.match(/^\/api\/admin\/orders\/(\d+)$/);
-      if (request.method === "PATCH" && orderMatch) { let data; try { data = await request.json(); } catch { return json({ error: "Invalid request body." }, 400); } const id = Number(orderMatch[1]); const allowedStatuses = ["pending_payment", "paid", "fulfilling", "completed", "canceled", "refunded"]; const status = allowedStatuses.includes(clean(data.status,30)) ? clean(data.status,30) : "pending_payment"; await env.DB.prepare("UPDATE lead_orders SET status=?, updated_at=? WHERE id=?").bind(status, new Date().toISOString(), id).run(); return json({ success: true }); }
+      if (request.method === "PATCH" && orderMatch) { let data; try { data = await request.json(); } catch { return json({ error: "Invalid request body." }, 400); } const id = Number(orderMatch[1]); const allowedStatuses = ["inquiry", "pending_payment", "paid", "fulfilling", "completed", "canceled", "refunded"]; const status = allowedStatuses.includes(clean(data.status,30)) ? clean(data.status,30) : "pending_payment"; await env.DB.prepare("UPDATE lead_orders SET status=?, updated_at=? WHERE id=?").bind(status, new Date().toISOString(), id).run(); return json({ success: true }); }
       if (request.method === "POST" && url.pathname === "/api/admin/leads/daily-contact-logs") {
         if (session.role !== "admin") return json({ error: "Owner access required." }, 403);
         return json(await addDailyContactLogs(env));

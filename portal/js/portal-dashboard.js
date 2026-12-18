@@ -34,9 +34,9 @@ function renderOrders(orders) {
   if (!orders.length) { list.innerHTML = '<p class="empty-state">No orders yet. <a href="../contact.html">Purchase leads</a> to get started.</p>'; return; }
   list.innerHTML = orders.map((order) => `
     <div class="goal-card ${order.status === 'completed' ? 'completed' : ''}">
-      <h3>${catLabel(order.category)} — ${order.quantity} leads</h3>
+      <h3>${catLabel(order.category)} — ${Number(order.quantity) ? `${order.quantity} leads` : 'Lead plan'}</h3>
       <p>${fmtMoney(order.total_cents)} · ${esc(order.status)}</p>
-      <div class="goal-meta">Fulfilled: ${order.fulfilled_leads || 0}/${order.quantity} · Ordered ${fmt(order.created_at)}</div>
+      <div class="goal-meta">Fulfilled: ${order.fulfilled_leads || 0}${Number(order.quantity) ? `/${order.quantity}` : ''} · Ordered ${fmt(order.created_at)}</div>
     </div>
   `).join('');
 }

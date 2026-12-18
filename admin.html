@@ -38,7 +38,7 @@
 
       <section class="panel filter-panel" data-admin-only>
         <div class="panel-head">
-          <div><h2>Reporting window</h2><p>Choose the date and time range for metrics, orders, and events.</p></div>
+          <div><h2>Reporting window</h2><p>Choose the date and time range for metrics, inquiries, and events.</p></div>
         </div>
         <form class="filter-grid" data-dashboard-filter>
           <label>From<input type="datetime-local" data-filter-from></label>
@@ -182,7 +182,7 @@
 
       <section class="panel" data-admin-only>
         <div class="panel-head">
-          <div><h2>Orders</h2><p>Lead credit orders submitted through the website.</p></div>
+          <div><h2>Inquiries</h2><p>Contact-form inquiries from the website. Inquiries are not revenue; one becomes a paid order only when the customer completes Stripe checkout.</p></div>
           <div class="panel-actions">
             <input type="search" placeholder="Search name, email, category..." data-order-search>
             <button type="button" class="panel-toggle" data-panel-toggle aria-expanded="true">Minimize</button>
@@ -378,7 +378,7 @@
 
       <section class="panel" data-admin-only>
         <div class="panel-head">
-          <div><h2>Events</h2><p>Page views, order submissions, and lead deliveries for the selected range.</p></div>
+          <div><h2>Events</h2><p>Page views, inquiry submissions, and lead deliveries for the selected range.</p></div>
           <div class="panel-actions"><button type="button" class="panel-toggle" data-panel-toggle aria-expanded="true">Minimize</button></div>
         </div>
         <div class="table-wrap">
@@ -535,7 +535,7 @@
 
       <div class="business-tabs">
         <section class="business-subsection" data-retention-only hidden>
-          <h3>Orders</h3>
+          <h3>Inquiries &amp; orders</h3>
           <div data-retention-orders-list></div>
         </section>
         <section class="business-subsection" data-retention-only hidden>
@@ -543,11 +543,11 @@
           <div data-retention-notes></div>
         </section>
         <section class="business-subsection" data-admin-only>
-          <h3>Orders</h3>
+          <h3>Inquiries &amp; orders</h3>
           <div data-business-orders-list></div>
         </section>
         <section class="business-subsection" data-bam-only hidden>
-          <h3>Orders</h3>
+          <h3>Inquiries &amp; orders</h3>
           <div data-bam-orders-list></div>
         </section>
         <section class="business-subsection" data-bam-hide>
@@ -579,10 +579,11 @@
   <dialog data-order-dialog>
     <form method="dialog" class="dialog-card">
       <button class="dialog-close" value="cancel" aria-label="Close" formnovalidate>×</button>
-      <h2 data-order-title>Order details</h2>
+      <h2 data-order-title>Inquiry details</h2>
       <div class="detail-grid" data-order-details></div>
       <label>Status
         <select data-order-status>
+          <option value="inquiry">Inquiry</option>
           <option value="pending_payment">Pending payment</option>
           <option value="paid">Paid</option>
           <option value="fulfilling">Fulfilling</option>
@@ -675,6 +676,6 @@
   </dialog>
 
   <script src="js/category-labels.js?v=1"></script>
-  <script src="js/admin.js?v=23"></script>
+  <script src="js/admin.js?v=24"></script>
 </body>
 </html>

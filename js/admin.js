@@ -45,9 +45,25 @@ async function api(path,options={}){
 function showLogin(){loginSection.hidden=false;dashboard.hidden=true;}
 function showDashboard(){loginSection.hidden=true;dashboard.hidden=false;}
 
+/* Website contact-form submissions are stored with status 'inquiry'. They carry no
+   quantity or price and are never counted as revenue; one becomes a paid order only
+   when its Stripe checkout completes. */
+const ORDER_STATUS_LABELS={inquiry:'Inquiry',pending_payment:'Pending payment',paid:'Paid',fulfilling:'Fulfilling',completed:'Completed',canceled:'Canceled',refunded:'Refunded'};
+const orderStatusLabel=(value)=>{const key=String(value||'').trim().toLowerCase();return ORDER_STATUS_LABELS[key]||(key?key.replace(/_/g,' ').replace(/\b\w/g,c=>c.toUpperCase()):'—');};
+const isInquiry=(o)=>String(o&&o.status||'').toLowerCase()==='inquiry';
+const orderTotalText=(o)=>isInquiry(o)?'—':fmtMoney(o.total_cents);
+const orderQtyText=(o)=>isInquiry(o)||!Number(o.quantity)?'—':String(o.quantity);
+const orderFulfilledText=(o)=>isInquiry(o)?'—':(Number(o.quantity)?`${o.fulfilled_leads||0}/${o.quantity}`:String(o.fulfilled_leads||0));
+const orderHeadline=(o)=>isInquiry(o)?`Inquiry — ${catLabel(o.category)}`:(Number(o.quantity)?`${catLabel(o.category)} — ${o.quantity} leads`:`${catLabel(o.category)} — order`);
+function renderOrderSummary(o,withFulfilled=true){
+  if(isInquiry(o))return `<div class="note-item"><strong>${esc(orderHeadline(o))}</strong><div>Status: Inquiry · Not counted as revenue</div><div class="meta">Submitted ${fmt(o.created_at)}</div></div>`;
+  return `<div class="note-item"><strong>${esc(orderHeadline(o))}</strong><div>${fmtMoney(o.total_cents)} · Status: ${esc(orderStatusLabel(o.status))}${withFulfilled?` · Fulfilled: ${esc(orderFulfilledText(o))}`:''}</div><div class="meta">Submitted ${fmt(o.created_at)}${o.paid_at?` · Paid ${fmt(o.paid_at)}`:''}</div></div>`;
+}
+
 function renderMetrics(data){
-  const items=[['Visits',data.visits],['Unique visitors',data.unique_visitors],['Orders',data.orders],['Revenue',fmtMoney(data.revenue_cents)],['Paid',fmtMoney(data.paid_cents)]];
-  metrics.innerHTML=items.map(([label,value])=>`<article class="metric"><strong>${esc(label==='Visits'||label==='Unique visitors'||label==='Orders'?Number(value||0).toLocaleString():value)}</strong><span>${esc(label)}</span></article>`).join('');
+  const items=[['Visits',data.visits],['Unique visitors',data.unique_visitors],['Inquiries',data.inquiries],['Orders',data.orders],['Revenue',fmtMoney(data.revenue_cents)],['Paid',fmtMoney(data.paid_cents)]];
+  const counts=['Visits','Unique visitors','Inquiries','Orders'];
+  metrics.innerHTML=items.map(([label,value])=>`<article class="metric"><strong>${esc(counts.includes(label)?Number(value||0).toLocaleString():value)}</strong><span>${esc(label)}</span></article>`).join('');
 }
 
 async function loadApplications(){applications=(await api('/api/admin/applications')).applications||[];renderApplications();}
@@ -65,7 +81,7 @@ function renderPages(rows){
 }
 
 function renderOrders(rows){
-  ordersTable.innerHTML=rows.map(order=>`<tr><td><strong>${esc(order.business_name||order.name)}</strong></td><td>${esc(order.email)}<br>${esc(order.phone)}</td><td>${esc(catLabel(order.category))}</td><td>${order.quantity}</td><td>${fmtMoney(order.total_cents)}</td><td><span class="status">${esc(order.status)}</span></td><td>${order.fulfilled_leads||0}/${order.quantity}</td><td>${fmt(order.submitted_at)}</td><td><button type="button" data-open-order="${order.id}">View</button></td></tr>`).join('')||'<tr><td colspan="9">No orders found.</td></tr>';
+  ordersTable.innerHTML=rows.map(order=>`<tr><td><strong>${esc(order.business_name||order.name)}</strong></td><td>${esc(order.email)}<br>${esc(order.phone)}</td><td>${esc(catLabel(order.category))}</td><td>${esc(orderQtyText(order))}</td><td>${esc(orderTotalText(order))}</td><td><span class="status">${esc(orderStatusLabel(order.status))}</span></td><td>${esc(orderFulfilledText(order))}</td><td>${fmt(order.submitted_at)}</td><td><button type="button" data-open-order="${order.id}">View</button></td></tr>`).join('')||'<tr><td colspan="9">No inquiries found.</td></tr>';
 }
 
 /* ── Lead multi-select: pick leads straight from the table and delete them in bulk,
@@ -208,7 +224,7 @@ function renderBusinesses(rows){
 }
 
 function renderEvents(rows){
-  eventsTable.innerHTML=rows.map(event=>`<tr><td>${esc(event.event_name)}</td><td>${esc(event.page_path||'—')}</td><td>${esc(event.referrer||'Direct / none')}</td><td>${esc((event.session_id||'').slice(0,12)||'—')}</td><td>${fmt(event.occurred_at)}</td></tr>`).join('')||'<tr><td colspan="5">No events recorded.</td></tr>';
+  eventsTable.innerHTML=rows.map(event=>`<tr><td>${esc(event.event_name==='order_submitted'?'inquiry_submitted':event.event_name)}</td><td>${esc(event.page_path||'—')}</td><td>${esc(event.referrer||'Direct / none')}</td><td>${esc((event.session_id||'').slice(0,12)||'—')}</td><td>${fmt(event.occurred_at)}</td></tr>`).join('')||'<tr><td colspan="5">No events recorded.</td></tr>';
 }
 
 function populateCategoryFilters(){
@@ -461,7 +477,7 @@ function renderRetentionBusinessDetail(detail){
   const orderList=$('[data-retention-orders-list]');
   if(orderList){
     const orders=detail.orders||[];
-    orderList.innerHTML=orders.length?orders.map(o=>`<div class="note-item"><strong>${catLabel(o.category)} — ${o.quantity} leads</strong><div>${fmtMoney(o.total_cents)} · Status: ${esc(o.status)} · Fulfilled: ${o.fulfilled_leads||0}/${o.quantity}</div><div class="meta">Submitted ${fmt(o.created_at)}${o.paid_at?` · Paid ${fmt(o.paid_at)}`:''}</div></div>`).join(''):'<p class="empty-hint">No orders yet.</p>';
+    orderList.innerHTML=orders.length?orders.map(o=>renderOrderSummary(o)).join(''):'<p class="empty-hint">No inquiries or orders yet.</p>';
   }
 }
 
@@ -671,9 +687,10 @@ ordersTable.addEventListener('click',event=>{
   const button=event.target.closest('[data-open-order]');if(!button)return;
   activeOrder=orders.find(o=>String(o.id)===button.dataset.openOrder);
   if(!activeOrder)return;
-  $('[data-order-title]').textContent=`${activeOrder.name} — ${activeOrder.quantity} ${catLabel(activeOrder.category)} leads`;
-  $('[data-order-details]').innerHTML=[['Business',activeOrder.business_name],['Email',activeOrder.email],['Phone',activeOrder.phone],['Category',catLabel(activeOrder.category)],['Quantity',activeOrder.quantity],['Unit price',fmtMoney(activeOrder.unit_price_cents)],['Total',fmtMoney(activeOrder.total_cents)],['Fulfilled',`${activeOrder.fulfilled_leads||0}/${activeOrder.quantity}`],['Submitted',fmt(activeOrder.submitted_at)],['Paid at',fmt(activeOrder.paid_at)],['Stripe session',activeOrder.stripe_session_id]].map(([label,value])=>`<div><strong>${esc(label)}</strong>${esc(value||'—')}</div>`).join('');
-  $('[data-order-status]').value=activeOrder.status||'pending_payment';
+  $('[data-order-title]').textContent=`${activeOrder.name||activeOrder.email} — ${orderHeadline(activeOrder)}`;
+  const inquiryRow=isInquiry(activeOrder);
+  $('[data-order-details]').innerHTML=[['Type',inquiryRow?'Inquiry (contact form, not revenue)':'Order'],['Business',activeOrder.business_name],['Email',activeOrder.email],['Phone',activeOrder.phone],['Category',catLabel(activeOrder.category)],['Lead type',activeOrder.lead_type],['ZIP',activeOrder.zip],['Message',activeOrder.message],['Quantity',orderQtyText(activeOrder)],['Total',orderTotalText(activeOrder)],['Fulfilled',orderFulfilledText(activeOrder)],['Submitted',fmt(activeOrder.submitted_at)],['Paid at',fmt(activeOrder.paid_at)],['Stripe session',activeOrder.stripe_session_id]].map(([label,value])=>`<div><strong>${esc(label)}</strong>${esc(value||'—')}</div>`).join('');
+  $('[data-order-status]').value=activeOrder.status||'inquiry';
   $('[data-order-save-message]').hidden=true;
   orderDialog.showModal();
 });
@@ -724,7 +741,7 @@ function openBusiness(id){
 
 function renderBusinessOrders(orders){
   const list=$('[data-business-orders-list]');
-  list.innerHTML=orders.length?orders.map(o=>`<div class="note-item"><strong>${catLabel(o.category)} — ${o.quantity} leads</strong><div>${fmtMoney(o.total_cents)} · Status: ${esc(o.status)} · Fulfilled: ${o.fulfilled_leads||0}/${o.quantity}</div><div class="meta">Submitted ${fmt(o.created_at)}${o.paid_at?` · Paid ${fmt(o.paid_at)}`:''}</div></div>`).join(''):'<p class="empty-hint">No orders yet.</p>';
+  list.innerHTML=orders.length?orders.map(o=>renderOrderSummary(o)).join(''):'<p class="empty-hint">No inquiries or orders yet.</p>';
 }
 
 /* ── Assigned leads inside a business account: owner can tick leads (or Select all,
@@ -1114,7 +1131,7 @@ $('[data-create-business-submit]').addEventListener('click',async()=>{
 /* ── Search/filters ── */
 orderSearch.addEventListener('input',()=>{
   const q=orderSearch.value.trim().toLowerCase();
-  renderOrders(!q?orders:orders.filter(o=>[o.name,o.email,o.phone,o.business_name,o.category].some(v=>String(v||'').toLowerCase().includes(q))));
+  renderOrders(!q?orders:orders.filter(o=>[o.name,o.email,o.phone,o.business_name,o.category,orderStatusLabel(o.status)].some(v=>String(v||'').toLowerCase().includes(q))));
 });
 
 search.addEventListener('input',()=>renderLeads(currentLeadRows()));
@@ -1172,7 +1189,8 @@ function buildReportHtml(data,detailLevel){
   const cards=[
     ['Visits',Number(t.visits||0).toLocaleString()],
     ['Unique visitors',Number(t.unique_visitors||0).toLocaleString()],
-    ['Orders submitted',Number(o.total_orders||0).toLocaleString()],
+    ['Inquiries submitted',Number(o.total_inquiries||0).toLocaleString()],
+    ['Orders',Number(o.total_orders||0).toLocaleString()],
     ['Gross order value',fmtMoney(o.revenue_cents)],
     ['Paid revenue',fmtMoney(o.paid_cents)],
     ['Awaiting payment',fmtMoney(o.pending_cents)],
@@ -1183,23 +1201,23 @@ function buildReportHtml(data,detailLevel){
     ['Leads added to database',Number(l.total_leads||0).toLocaleString()],
     ['Leads delivered to clients',Number(l.delivered||0).toLocaleString()],
     ['New business accounts',Number((data.new_businesses||[]).length).toLocaleString()],
-    ['Visit-to-order rate',pct(o.total_orders,t.visits)]
+    ['Visit-to-inquiry rate',pct(o.total_inquiries,t.visits)]
   ];
 
   const sections=[];
   sections.push(`<h2>Summary</h2><div class="report-cards">${cards.map(([label,value])=>`<div class="report-card"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join('')}</div>`);
 
-  sections.push(`<h2>Revenue by order status</h2>${reportTable(['Status','Orders','Value'],(data.orders_by_status||[]).map(r=>[esc(r.status||'—'),Number(r.orders||0).toLocaleString(),fmtMoney(r.revenue_cents)]),'No orders in this date range.')}`);
+  sections.push(`<h2>Revenue by order status</h2>${reportTable(['Status','Count','Value'],(data.orders_by_status||[]).map(r=>[esc(orderStatusLabel(r.status)),Number(r.orders||0).toLocaleString(),r.status==='inquiry'?'Not revenue':fmtMoney(r.revenue_cents)]),'No inquiries or orders in this date range.')}`);
   sections.push(`<h2>Revenue by category</h2>${reportTable(['Category','Orders','Leads ordered','Value'],(data.orders_by_category||[]).map(r=>[esc(catLabel(r.category)),Number(r.orders||0).toLocaleString(),Number(r.leads_ordered||0).toLocaleString(),fmtMoney(r.revenue_cents)]),'No orders in this date range.')}`);
   sections.push(`<h2>Leads added by category</h2>${reportTable(['Category','Leads'],(data.leads_by_category||[]).map(r=>[esc(catLabel(r.category)),Number(r.leads||0).toLocaleString()]),'No leads added in this date range.')}`);
   sections.push(`<h2>Leads by status</h2>${reportTable(['Status','Leads'],(data.leads_by_status||[]).map(r=>[esc(r.status||'—'),Number(r.leads||0).toLocaleString()]),'No leads added in this date range.')}`);
-  sections.push(`<h2>Daily activity</h2>${reportTable(['Day','Views','Unique visitors','Orders','Leads delivered'],(data.daily||[]).map(r=>[fmtDay(r.day),Number(r.views||0).toLocaleString(),Number(r.unique_visitors||0).toLocaleString(),Number(r.orders||0).toLocaleString(),Number(r.leads_delivered||0).toLocaleString()]),'No site activity in this date range.')}`);
+  sections.push(`<h2>Daily activity</h2>${reportTable(['Day','Views','Unique visitors','Inquiries','Leads delivered'],(data.daily||[]).map(r=>[fmtDay(r.day),Number(r.views||0).toLocaleString(),Number(r.unique_visitors||0).toLocaleString(),Number(r.orders||0).toLocaleString(),Number(r.leads_delivered||0).toLocaleString()]),'No site activity in this date range.')}`);
   sections.push(`<h2>Top pages</h2>${reportTable(['Page','Views','Unique visitors'],(data.pages||[]).map(r=>[esc(r.page_path||'—'),Number(r.views||0).toLocaleString(),Number(r.unique_visitors||0).toLocaleString()]),'No page views in this date range.')}`);
   sections.push(`<h2>Traffic sources</h2>${reportTable(['Referrer','Page views'],(data.referrers||[]).map(r=>[esc(r.referrer||'Direct / none'),Number(r.hits||0).toLocaleString()]),'No referrer data in this date range.')}`);
   sections.push(`<h2>Account status (all time)</h2>${reportTable(['Status','Accounts'],(data.business_statuses||[]).map(r=>[esc(r.status||'—'),Number(r.businesses||0).toLocaleString()]),'No business accounts yet.')}`);
 
   if(detailLevel==='full'){
-    sections.push(`<h2>Orders in range</h2>${reportTable(['Submitted','Business','Contact','Category','Qty','Total','Status','Fulfilled'],(data.orders||[]).map(r=>[fmt(r.submitted_at),esc(r.business_name||r.name||'—'),`${esc(r.email||'—')}<br>${esc(r.phone||'—')}`,esc(catLabel(r.category)),Number(r.quantity||0).toLocaleString(),fmtMoney(r.total_cents),esc(r.status||'—'),`${r.fulfilled_leads||0}/${r.quantity||0}`]),'No orders in this date range.')}`);
+    sections.push(`<h2>Inquiries and orders in range</h2>${reportTable(['Submitted','Business','Contact','Category','Qty','Total','Status','Fulfilled'],(data.orders||[]).map(r=>[fmt(r.submitted_at),esc(r.business_name||r.name||'—'),`${esc(r.email||'—')}<br>${esc(r.phone||'—')}`,esc(catLabel(r.category)),esc(orderQtyText(r)),esc(orderTotalText(r)),esc(orderStatusLabel(r.status)),esc(orderFulfilledText(r))]),'No inquiries or orders in this date range.')}`);
     sections.push(`<h2>New business accounts in range</h2>${reportTable(['Created','Name','Company','Contact','Category','Status'],(data.new_businesses||[]).map(r=>[fmt(r.created_at),esc(r.name||'—'),esc(r.company_name||'—'),`${esc(r.email||'—')}<br>${esc(r.phone||'—')}`,esc(catLabel(r.preferred_category)),esc(r.status||'—')]),'No new accounts in this date range.')}`);
   }
 
@@ -1257,11 +1275,11 @@ async function downloadReportCsv(){
     lines.push(['Range from',data.range?.from,'Range to',data.range?.to]);
     lines.push([]);
     lines.push(['Summary metric','Value']);
-    [['Visits',t.visits||0],['Unique visitors',t.unique_visitors||0],['Orders submitted',o.total_orders||0],['Gross order value',(Number(o.revenue_cents||0)/100).toFixed(2)],['Paid revenue',(Number(o.paid_cents||0)/100).toFixed(2)],['Awaiting payment',(Number(o.pending_cents||0)/100).toFixed(2)],['Refunded',(Number(o.refunded_cents||0)/100).toFixed(2)],['Leads ordered',o.leads_ordered||0],['Leads fulfilled',o.leads_fulfilled||0],['Leads added',l.total_leads||0],['Leads delivered',l.delivered||0],['New accounts',(data.new_businesses||[]).length]].forEach(row=>lines.push(row));
+    [['Visits',t.visits||0],['Unique visitors',t.unique_visitors||0],['Inquiries submitted',o.total_inquiries||0],['Orders',o.total_orders||0],['Gross order value',(Number(o.revenue_cents||0)/100).toFixed(2)],['Paid revenue',(Number(o.paid_cents||0)/100).toFixed(2)],['Awaiting payment',(Number(o.pending_cents||0)/100).toFixed(2)],['Refunded',(Number(o.refunded_cents||0)/100).toFixed(2)],['Leads ordered',o.leads_ordered||0],['Leads fulfilled',o.leads_fulfilled||0],['Leads added',l.total_leads||0],['Leads delivered',l.delivered||0],['New accounts',(data.new_businesses||[]).length]].forEach(row=>lines.push(row));
     lines.push([]);
-    lines.push(['Orders in range']);
-    lines.push(['Order ID','Submitted','Business','Contact name','Email','Phone','Category','Quantity','Total','Status','Fulfilled','Paid at']);
-    (data.orders||[]).forEach(r=>lines.push([r.id,r.submitted_at,r.business_name||'',r.name||'',r.email||'',r.phone||'',r.category||'',r.quantity||0,(Number(r.total_cents||0)/100).toFixed(2),r.status||'',r.fulfilled_leads||0,r.paid_at||'']));
+    lines.push(['Inquiries and orders in range']);
+    lines.push(['ID','Type','Submitted','Business','Contact name','Email','Phone','Category','Quantity','Total','Status','Fulfilled','Paid at']);
+    (data.orders||[]).forEach(r=>lines.push([r.id,isInquiry(r)?'Inquiry':'Order',r.submitted_at,r.business_name||'',r.name||'',r.email||'',r.phone||'',r.category||'',isInquiry(r)?'':(r.quantity||0),isInquiry(r)?'':(Number(r.total_cents||0)/100).toFixed(2),orderStatusLabel(r.status),isInquiry(r)?'':(r.fulfilled_leads||0),r.paid_at||'']));
     lines.push([]);
     lines.push(['New business accounts in range']);
     lines.push(['Business ID','Created','Name','Company','Email','Phone','Category','Status']);
@@ -1708,7 +1726,7 @@ function renderBamBusinessDetail(detail){
   $('[data-bam-category]').value=b.preferred_category||'';
   const msg=$('[data-bam-save-message]');if(msg){msg.hidden=true;msg.textContent='';}
   const list=$('[data-bam-orders-list]');
-  if(list){const orders=detail.orders||[];list.innerHTML=orders.length?orders.map(o=>`<div class="note-item"><strong>${catLabel(o.category)} — ${o.quantity} leads</strong><div>${fmtMoney(o.total_cents)} · Status: ${esc(o.status)}</div><div class="meta">Submitted ${fmt(o.created_at)}${o.paid_at?` · Paid ${fmt(o.paid_at)}`:''}</div></div>`).join(''):'<p class="empty-hint">No orders on file.</p>';}
+  if(list){const orders=detail.orders||[];list.innerHTML=orders.length?orders.map(o=>renderOrderSummary(o,false)).join(''):'<p class="empty-hint">No inquiries or orders on file.</p>';}
 }
 
 $('[data-bam-save]')?.addEventListener('click',async()=>{
