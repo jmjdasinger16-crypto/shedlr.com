@@ -153,10 +153,23 @@ test("BAM training uses the existing owner session and persists isolated rep wor
   const sampleOrder={name:"Local Test",email:"orders@example.com",phone:"806-555-0102",company:"Test Company",lead_type:"raw-leads"};
   for(const category of ["fencing","irrigation","flooring","plumbing","home-remodeling","home-services","house-cleaning"]){
     const order=await call("/api/orders",{...sampleOrder,category},null,201);
-    const saved=await db.prepare("SELECT category, unit_price_cents FROM lead_orders WHERE id=?").bind(order.order_id).first();
+    const saved=await db.prepare("SELECT category, status, quantity, unit_price_cents, total_cents FROM lead_orders WHERE id=?").bind(order.order_id).first();
     assert.equal(saved.category,category);
-    assert.equal(saved.unit_price_cents,programs.find(p=>p.id===category).legacyPrice??500);
+    /* Contact-form submissions are inquiries: no quantity, no price, no revenue. */
+    assert.equal(saved.status,"inquiry");
+    assert.equal(saved.quantity,0);
+    assert.equal(saved.unit_price_cents,0);
+    assert.equal(saved.total_cents,0);
   }
+  const dash=await call("/api/admin/dashboard",null,owner);
+  assert.equal(dash.metrics.inquiries,7);
+  assert.equal(dash.metrics.orders,0);
+  assert.equal(dash.metrics.revenue_cents,0);
+  const report=await call("/api/admin/report",null,owner);
+  assert.equal(report.order_totals.total_inquiries,7);
+  assert.equal(report.order_totals.total_orders,0);
+  assert.equal(report.order_totals.revenue_cents,0);
+  assert.equal(report.orders_by_category.length,0);
   await call("/api/orders",{...sampleOrder,category:"not-a-category"},null,400);
   const nicheLead=await call("/api/admin/leads",{...sampleOrder,category:"flooring"},owner,201);
   assert.equal((await db.prepare("SELECT category FROM leads WHERE id=?").bind(nicheLead.lead_id).first()).category,"flooring");
