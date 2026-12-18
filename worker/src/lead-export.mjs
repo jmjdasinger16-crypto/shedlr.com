@@ -1,30 +1,39 @@
 // Owner-only bulk CSV export of every lead assigned to one business account.
 import { leadNameParts } from "./lead-names.mjs";
 
+// Columns match SalesGodCRM's contact import ("Define Mapping") by name and order,
+// so each field maps itself. Shedlr has no gender, birth date, company, street
+// address, ZIP or county for a lead, so those columns are left blank. Shedlr
+// reference columns follow at the end; SalesGod ignores unmapped columns.
 export const LEAD_EXPORT_COLUMNS = [
-  ["Lead ID", "lead_id"],
-  // Separate first/last columns so the file imports cleanly into SalesGodCRM.
   ["First Name", "first_name"],
   ["Last Name", "last_name"],
-  ["Email", "email"],
   ["Phone", "phone"],
-  ["Category", "category_label"],
+  ["Email", "email"],
+  ["Gender", "gender"],
+  ["Date of Birth", "date_of_birth"],
+  ["Type", "category_label"],
+  ["Company", "company"],
+  ["Address", "address"],
   ["City", "city"],
   ["State", "state"],
-  ["Details", "message"],
+  ["Zip Code", "zip"],
+  ["County", "county"],
+  ["Notes", "salesgod_notes"],
+  ["Shedlr Lead ID", "lead_id"],
   ["Source", "source"],
-  ["Lead status", "lead_status"],
-  ["Delivery status", "assignment_status"],
-  ["Order ID", "order_id"],
   ["Submitted", "submitted_at"],
   ["Assigned", "assigned_at"],
-  ["Notes", "notes"],
 ];
+
+// SalesGod has one Notes field: the lead's intake details first, then its note history.
+const salesgodNotes = (row) => [String(row.message || "").replace(/\s+/g, " ").trim(), row.notes || ""].filter(Boolean).join(" | ");
 
 // Quote every field that needs it, and neutralise spreadsheet formula injection (=, +, -, @).
 export function csvCell(value) {
   let str = String(value ?? "");
-  if (/^[=+\-@\t\r]/.test(str)) str = `'${str}`;
+  // Plain phone numbers such as "+1 806-555-0100" are not formulas; leave them as-is for import.
+  if (/^[=+\-@\t\r]/.test(str) && !/^\+[\d\s().-]+$/.test(str)) str = `'${str}`;
   return /[",\r\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
 }
 
@@ -37,7 +46,7 @@ export function exportFilename(business, now = new Date()) {
 export function buildLeadsCsv(rows, categoryLabels = {}) {
   const lines = [LEAD_EXPORT_COLUMNS.map(([header]) => header)];
   for (const row of rows) {
-    const record = { ...row, ...leadNameParts(row), category_label: categoryLabels[row.category] || row.category };
+    const record = { ...row, ...leadNameParts(row), category_label: categoryLabels[row.category] || row.category, salesgod_notes: salesgodNotes(row) };
     lines.push(LEAD_EXPORT_COLUMNS.map(([, key]) => record[key]));
   }
   // BOM so Excel opens UTF-8 names correctly.
