@@ -83,6 +83,8 @@ CREATE INDEX IF NOT EXISTS idx_orders_status ON lead_orders(status);
 CREATE TABLE IF NOT EXISTS leads (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
+  first_name TEXT,
+  last_name TEXT,
   email TEXT,
   phone TEXT,
   category TEXT NOT NULL,

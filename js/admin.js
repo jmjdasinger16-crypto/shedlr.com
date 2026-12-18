@@ -531,12 +531,19 @@ async function loadBusinesses(){
   renderBusinesses(adminFilteredRows());
 }
 
+/* ── Lead names ── Leads carry first_name/last_name (SalesGodCRM imports need them
+   separately). Leads saved before the split fall back to splitting the full name. */
+function splitLeadName(full){const n=String(full||'').replace(/\s+/g,' ').trim();const i=n.indexOf(' ');return i===-1?{first_name:n,last_name:''}:{first_name:n.slice(0,i),last_name:n.slice(i+1)};}
+function leadNameParts(lead){return (lead&&(lead.first_name||lead.last_name))?{first_name:lead.first_name||'',last_name:lead.last_name||''}:splitLeadName(lead&&lead.name);}
+
 /* ── Lead dialog ── */
 function fillLeadDialog(lead,metaText){
   activeLead=lead;
   $('[data-lead-title]').textContent=lead.name||'Lead details';
   $('[data-lead-meta]').textContent=metaText||'';
-  $('[data-lead-name]').value=lead.name||'';
+  const parts=leadNameParts(lead);
+  $('[data-lead-first-name]').value=parts.first_name;
+  $('[data-lead-last-name]').value=parts.last_name;
   $('[data-lead-email]').value=lead.email||'';
   $('[data-lead-phone]').value=lead.phone||'';
   $('[data-lead-category]').value=lead.category||'';
@@ -632,12 +639,13 @@ async function refreshBusinessLeads(){
 $('[data-lead-save]').addEventListener('click',async()=>{
   if(!activeLead)return;
   const message=$('[data-lead-save-message]');
-  const name=$('[data-lead-name]').value.trim();
-  if(!name){message.hidden=false;message.textContent='Name is required.';return;}
+  const first_name=$('[data-lead-first-name]').value.trim();
+  const last_name=$('[data-lead-last-name]').value.trim();
+  if(!first_name||!last_name){message.hidden=false;message.textContent='First and last name are required.';return;}
   message.hidden=false;message.textContent='Saving...';
   try{
     const updated=await api(`/api/admin/leads/${activeLead.id}`,{method:'PATCH',body:JSON.stringify({
-      name,
+      first_name,last_name,
       email:$('[data-lead-email]').value.trim(),
       phone:$('[data-lead-phone]').value.trim(),
       category:$('[data-lead-category]').value,
@@ -994,28 +1002,35 @@ function parseCSV(text){
     result.push(cur);
     return result.map(c=>c.trim());
   };
-  const header=parseLine(lines[0]).map(h=>h.toLowerCase().replace(/\s+/g,'_'));
-  const hasHeader=header.some(h=>['name','email','phone','category','city','state','message'].includes(h));
+  const HEADER_ALIASES={first_name:'first_name',firstname:'first_name',first:'first_name',last_name:'last_name',lastname:'last_name',last:'last_name',surname:'last_name',name:'name',full_name:'name',fullname:'name',email:'email',phone:'phone',category:'category',city:'city',state:'state',message:'message',notes:'message',details:'message'};
+  const header=parseLine(lines[0]).map(h=>HEADER_ALIASES[h.toLowerCase().trim().replace(/[\s-]+/g,'_')]||'');
+  const hasHeader=header.some(Boolean);
   const rows=hasHeader?lines.slice(1):lines;
-  const fieldOrder=['name','email','phone','category','city','state','message'];
+  /* Headerless rows use first_name,last_name,email,...; older pastes that start with a
+     single full-name column (second column is an email or phone) are still understood. */
+  const fieldOrder=['first_name','last_name','email','phone','category','city','state','message'];
+  const legacyOrder=['name','email','phone','category','city','state','message'];
+  const looksLikeContact=v=>/@/.test(v||'')||/^[\d\s()+.\-]{7,}$/.test(v||'');
   const leads=rows.map(line=>{
-    const vals=parseLine(line);
-    if(hasHeader){
-      const obj={};header.forEach((h,i)=>{if(fieldOrder.includes(h))obj[h]=vals[i]||'';});
-      return obj;
-    }
-    const obj={};fieldOrder.forEach((f,i)=>{obj[f]=vals[i]||'';});return obj;
-  }).filter(l=>l.name);
+    const vals=parseLine(line);const obj={};
+    if(hasHeader)header.forEach((h,i)=>{if(h)obj[h]=vals[i]||'';});
+    else (looksLikeContact(vals[1])?legacyOrder:fieldOrder).forEach((f,i)=>{obj[f]=vals[i]||'';});
+    if(obj.name!==undefined&&!obj.first_name&&!obj.last_name)Object.assign(obj,splitLeadName(obj.name));
+    delete obj.name;
+    obj.first_name=String(obj.first_name||'').trim();obj.last_name=String(obj.last_name||'').trim();
+    return obj;
+  }).filter(l=>l.first_name||l.last_name);
   return leads;
 }
 
 function renderBulkPreview(leads){
   bulkParsedLeads=leads;
-  if(!leads.length){bulkPreview.innerHTML='<p class="empty-hint">No valid leads parsed. Make sure each row has at least a name.</p>';return;}
-  bulkPreview.innerHTML=`<p class="meta" style="margin-bottom:4px">${leads.length} lead${leads.length===1?'':'s'} parsed:</p>`+
-    `<table style="width:100%;font-size:12px;border-collapse:collapse"><thead><tr><th style="text-align:left;padding:4px">Name</th><th style="text-align:left;padding:4px">Email</th><th style="text-align:left;padding:4px">Phone</th><th style="text-align:left;padding:4px">Category</th><th style="text-align:left;padding:4px">City</th><th style="text-align:left;padding:4px">State</th></tr></thead><tbody>`+
-    leads.slice(0,50).map(l=>`<tr><td style="padding:4px">${esc(l.name||'—')}</td><td style="padding:4px">${esc(l.email||'—')}</td><td style="padding:4px">${esc(l.phone||'—')}</td><td style="padding:4px">${esc(l.category||'(default)')}</td><td style="padding:4px">${esc(l.city||'—')}</td><td style="padding:4px">${esc(l.state||'—')}</td></tr>`).join('')+
-    (leads.length>50?`<tr><td colspan="6" style="padding:4px;color:#888">...and ${leads.length-50} more</td></tr>`:'')+
+  if(!leads.length){bulkPreview.innerHTML='<p class="empty-hint">No valid leads parsed. Each row needs a first and last name.</p>';return;}
+  const missing=leads.filter(l=>!l.first_name||!l.last_name).length;
+  bulkPreview.innerHTML=`<p class="meta" style="margin-bottom:4px">${leads.length} lead${leads.length===1?'':'s'} parsed${missing?` — <strong style="color:#b42318">${missing} missing a first or last name will be rejected</strong>`:''}:</p>`+
+    `<table style="width:100%;font-size:12px;border-collapse:collapse"><thead><tr><th style="text-align:left;padding:4px">First name</th><th style="text-align:left;padding:4px">Last name</th><th style="text-align:left;padding:4px">Email</th><th style="text-align:left;padding:4px">Phone</th><th style="text-align:left;padding:4px">Category</th><th style="text-align:left;padding:4px">City</th><th style="text-align:left;padding:4px">State</th></tr></thead><tbody>`+
+    leads.slice(0,50).map(l=>`<tr><td style="padding:4px${l.first_name?'':';color:#b42318'}">${esc(l.first_name||'missing')}</td><td style="padding:4px${l.last_name?'':';color:#b42318'}">${esc(l.last_name||'missing')}</td><td style="padding:4px">${esc(l.email||'—')}</td><td style="padding:4px">${esc(l.phone||'—')}</td><td style="padding:4px">${esc(l.category||'(default)')}</td><td style="padding:4px">${esc(l.city||'—')}</td><td style="padding:4px">${esc(l.state||'—')}</td></tr>`).join('')+
+    (leads.length>50?`<tr><td colspan="7" style="padding:4px;color:#888">...and ${leads.length-50} more</td></tr>`:'')+
     `</tbody></table>`;
 }
 
@@ -2076,11 +2091,14 @@ if(staffLeadForm){
     event.preventDefault();
     const form=event.target;
     const statusEl=$('[data-staff-lead-status]');
-    statusEl.hidden=false;statusEl.textContent='Saving...';
+    const first_name=form.first_name.value.trim();const last_name=form.last_name.value.trim();
+    statusEl.hidden=false;
+    if(!first_name||!last_name){statusEl.textContent='First and last name are required.';return;}
+    statusEl.textContent='Saving...';
     try{
       const businessId=form.business_id.value;
       await api('/api/admin/leads',{method:'POST',body:JSON.stringify({
-        name:form.name.value,category:form.category.value,phone:form.phone.value,
+        first_name,last_name,category:form.category.value,phone:form.phone.value,
         email:form.email.value,city:form.city.value,state:form.state.value,message:form.message.value,
         business_id:businessId||undefined
       })});

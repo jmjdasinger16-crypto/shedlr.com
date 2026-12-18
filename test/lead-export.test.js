@@ -43,13 +43,30 @@ test("owner can bulk export every lead assigned to a business as CSV", async t =
   const bytes = Buffer.from(await res.arrayBuffer());
   assert.deepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
   const csv = bytes.subarray(3).toString("utf8");
-  assert.ok(csv.startsWith("Lead ID,Name,Email,Phone,Category"));
+  assert.ok(csv.startsWith("Lead ID,First Name,Last Name,Email,Phone,Category"));
+  // Leads saved before the split are divided at the first space.
+  assert.ok(csv.includes("\r\n3,Lead,3,l3@example.com,"));
   assert.equal(csv.trim().split("\r\n").length, 251);
-  assert.ok(csv.includes('"Smith, ""Jo"""'));
+  assert.ok(csv.includes('1,"Smith,","""Jo""",l1@example.com'));
   assert.ok(csv.includes("'=HYPERLINK"));
   assert.ok(csv.includes("Called, left VM"));
   assert.ok(!csv.includes("l251@example.com"));
 
   const some = await get("/api/admin/businesses/1/leads/export?ids=1,2,251", owner);
   assert.equal(some.headers.get("x-lead-count"), "2");
+
+  // VA (staff) entry requires a first and last name; stored parts drive the export.
+  const post = (url, body, cookie) => mf.dispatchFetch(`http://localhost${url}`, { method: "POST", headers: { "Content-Type": "application/json", Cookie: cookie }, body: JSON.stringify(body) });
+  const noLast = await post("/api/admin/leads", { first_name: "Maria", last_name: " ", category: "roofing" }, staff);
+  assert.equal(noLast.status, 400);
+  assert.equal((await noLast.json()).error, "Last name is required.");
+  assert.equal((await post("/api/admin/leads", { name: "Cher", category: "roofing" }, staff)).status, 400);
+  const created = await (await post("/api/admin/leads", { first_name: "Mary Ann", last_name: "De La Cruz", category: "roofing", email: "mary@example.com", business_id: 1 }, staff)).json();
+  const stored = await db.prepare("SELECT name, first_name, last_name FROM leads WHERE id=?").bind(created.lead_id).first();
+  assert.deepEqual({ ...stored }, { name: "Mary Ann De La Cruz", first_name: "Mary Ann", last_name: "De La Cruz" });
+  const bulk = await (await post("/api/admin/leads/bulk", { default_category: "roofing", leads: [{ first_name: "Ann", last_name: "Lee" }, { first_name: "Solo", last_name: "" }, { name: "Full Name Person" }] }, staff)).json();
+  assert.deepEqual(bulk.results.map(r => r.success), [true, false, true]);
+  assert.equal(bulk.results[1].error, "Last name is required.");
+  const mine = Buffer.from(await (await get(`/api/admin/businesses/1/leads/export?ids=${created.lead_id}`, owner)).arrayBuffer()).subarray(3).toString("utf8");
+  assert.ok(mine.includes(`${created.lead_id},Mary Ann,De La Cruz,mary@example.com`));
 });

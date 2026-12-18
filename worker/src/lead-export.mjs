@@ -1,8 +1,11 @@
 // Owner-only bulk CSV export of every lead assigned to one business account.
+import { leadNameParts } from "./lead-names.mjs";
 
 export const LEAD_EXPORT_COLUMNS = [
   ["Lead ID", "lead_id"],
-  ["Name", "name"],
+  // Separate first/last columns so the file imports cleanly into SalesGodCRM.
+  ["First Name", "first_name"],
+  ["Last Name", "last_name"],
   ["Email", "email"],
   ["Phone", "phone"],
   ["Category", "category_label"],
@@ -34,7 +37,7 @@ export function exportFilename(business, now = new Date()) {
 export function buildLeadsCsv(rows, categoryLabels = {}) {
   const lines = [LEAD_EXPORT_COLUMNS.map(([header]) => header)];
   for (const row of rows) {
-    const record = { ...row, category_label: categoryLabels[row.category] || row.category };
+    const record = { ...row, ...leadNameParts(row), category_label: categoryLabels[row.category] || row.category };
     lines.push(LEAD_EXPORT_COLUMNS.map(([, key]) => record[key]));
   }
   // BOM so Excel opens UTF-8 names correctly.
@@ -45,7 +48,7 @@ export async function exportBusinessLeads(db, businessId, { ids = null, category
   const business = await db.prepare("SELECT id, email, name, company_name FROM businesses WHERE id=?").bind(businessId).first();
   if (!business) return { status: 404, error: "Business not found." };
   const leads = (await db.prepare(`SELECT la.id AS assignment_id, la.lead_id, la.order_id, la.status AS assignment_status, la.assigned_at,
-      l.name, l.email, l.phone, l.category, l.message, l.source, l.city, l.state, l.status AS lead_status, l.submitted_at
+      l.name, l.first_name, l.last_name, l.email, l.phone, l.category, l.message, l.source, l.city, l.state, l.status AS lead_status, l.submitted_at
     FROM lead_assignments la JOIN leads l ON l.id = la.lead_id
     WHERE la.business_id=? ORDER BY la.assigned_at DESC, la.id DESC`).bind(businessId).all()).results || [];
   const wanted = ids && ids.length ? new Set(ids.map(String)) : null;
