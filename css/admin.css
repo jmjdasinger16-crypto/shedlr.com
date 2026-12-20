@@ -86,6 +86,11 @@ tr.sales-inactive td{color:#8993a0}
 .biz-leads-toolbar .zone-btn{padding:9px 14px;font-size:13px}
 .biz-leads-actions{display:flex;gap:8px;flex-wrap:wrap}
 .biz-leads-actions [hidden]{display:none!important}
+.biz-leads-actions .zone-btn:not(.zone-btn-primary):not(.zone-btn-danger){background:#fff;color:#0b1f33}
+.biz-leads-toolbar .zone-btn-primary{background:#0b1f33;color:#fff;border-color:#0b1f33}
+.biz-leads-toolbar .zone-btn-primary:disabled{opacity:.55}
+.export-tag{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;background:#e6f4ea;color:#1e6b34}
+.export-tag.is-new{background:#fff3d6;color:#7a5200}
 .biz-leads-toolbar .zone-btn:disabled{opacity:.55;cursor:progress}
 .biz-leads-status{margin:0 0 8px;font-size:13px;color:#5a6a7a}
 .biz-leads-status:empty{display:none}

@@ -2,7 +2,7 @@ import { handleBamTraining } from "./bam-training.js";
 import { addRecentFollowUpNotes } from "./lead-follow-up.mjs";
 import { addDailyContactLogs, isDailyRunTime } from "./demo-contact-logs.mjs";
 import { logContactAttempt, getPortalActivity } from "./lead-activity.mjs";
-import { exportBusinessLeads, exportFilename } from "./lead-export.mjs";
+import { exportBusinessLeads, exportNewBusinessLeads, getLeadExportStatus, undoLeadExport, exportFilename } from "./lead-export.mjs";
 import { resolveLeadName } from "./lead-names.mjs";
 import { programs, categoryIds as CATEGORIES, categoryLabels as CATEGORY_LABELS, bamCategories as BAM_CATEGORIES } from "./category-programs.mjs";
 
@@ -1141,6 +1141,30 @@ export default {
         if (result.status !== 200) return json({ error: result.error }, result.status);
         return new Response(result.csv, { status: 200, headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename="${exportFilename(result.business)}"`, "cache-control": "no-store", "x-lead-count": String(result.count) } });
       }
+      /* Owner-only: track which leads were already exported so they aren't exported (and texted) twice. */
+      const leadExportNewMatch = url.pathname.match(/^\/api\/admin\/businesses\/(\d+)\/leads\/export-new$/);
+      const leadExportStatusMatch = url.pathname.match(/^\/api\/admin\/businesses\/(\d+)\/leads\/export-status$/);
+      const leadExportUndoMatch = url.pathname.match(/^\/api\/admin\/businesses\/(\d+)\/leads\/exports\/(\d+)\/undo$/);
+      if (leadExportNewMatch || leadExportStatusMatch || leadExportUndoMatch) {
+        if (session.role !== "admin") return json({ error: "Only the owner admin can export leads." }, 403);
+        if (request.method === "GET" && leadExportStatusMatch) {
+          const result = await getLeadExportStatus(env.DB, Number(leadExportStatusMatch[1]));
+          if (result.status !== 200) return json({ error: result.error }, result.status);
+          const { status, ...body } = result; return json(body);
+        }
+        if (request.method === "POST" && leadExportNewMatch) {
+          const result = await exportNewBusinessLeads(env.DB, Number(leadExportNewMatch[1]), { categoryLabels: CATEGORY_LABELS });
+          if (result.status !== 200) return json({ error: result.error }, result.status);
+          if (!result.count) return json({ count: 0, message: "No new leads since the last export." });
+          return new Response(result.csv, { status: 200, headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename="${exportFilename(result.business).replace(/\.csv$/, `-new-${result.export_id}.csv`)}"`, "cache-control": "no-store", "x-lead-count": String(result.count), "x-export-id": String(result.export_id) } });
+        }
+        if (request.method === "POST" && leadExportUndoMatch) {
+          const result = await undoLeadExport(env.DB, Number(leadExportUndoMatch[1]), Number(leadExportUndoMatch[2]));
+          if (result.status !== 200) return json({ error: result.error }, result.status);
+          const { status, ...body } = result; return json(body);
+        }
+        return json({ error: "Not found." }, 404);
+      }
       if (request.method === "GET" && url.pathname === "/api/admin/dashboard") {
         const now = new Date(); const defaultFrom = new Date(now.getTime() - 30 * 86400000); const fromRaw = url.searchParams.get("from"); const toRaw = url.searchParams.get("to"); const fromDate = fromRaw ? new Date(fromRaw) : defaultFrom; const toDate = toRaw ? new Date(toRaw) : now;
         if (Number.isNaN(fromDate.getTime()) || Number.isNaN(toDate.getTime())) return json({ error: "Invalid date range." }, 400); if (fromDate > toDate) return json({ error: "The start date must be before the end date." }, 400); const from = fromDate.toISOString(); const to = toDate.toISOString();
@@ -1456,6 +1480,7 @@ export default {
         statements.push(env.DB.prepare("DELETE FROM lead_notes WHERE business_id=?").bind(id));
         statements.push(env.DB.prepare("DELETE FROM lead_assignments WHERE business_id=?").bind(id));
         statements.push(env.DB.prepare("DELETE FROM business_notes WHERE business_id=?").bind(id));
+        statements.push(env.DB.prepare("DELETE FROM lead_exports WHERE business_id=?").bind(id));
         statements.push(env.DB.prepare("UPDATE leads SET status='new', assigned_to='unassigned', updated_at=? WHERE assigned_to=? AND NOT EXISTS (SELECT 1 FROM lead_assignments la WHERE la.lead_id = leads.id)").bind(now, String(id)));
         statements.push(env.DB.prepare("DELETE FROM businesses WHERE id=?").bind(id));
         await env.DB.batch(statements);

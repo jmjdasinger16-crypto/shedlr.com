@@ -55,6 +55,7 @@ This worker powers the Shedlr API: admin authentication, business portal auth, l
 - The Stripe report response now includes `by_salesperson` (monthly/range sales totals per salesman) and each matched business carries `salesperson_name`. Every credit change is written to `salesperson_assignment_log`.
 - `DELETE /api/admin/businesses/:id` — delete a business account (admin only; leads return to the unassigned pool)
 - `POST /api/admin/businesses/:id/killswitch` — `{ "enabled": true|false }` block / restore client portal lead access (admin only; needs `migration_killswitch.sql`)
+- `GET  /api/admin/businesses/:id/leads/export-status` · `POST /api/admin/businesses/:id/leads/export-new` · `POST /api/admin/businesses/:id/leads/exports/:exportId/undo` — export only leads not yet exported for that business and mark them, so leads aren't exported twice; undo the most recent export (admin only; needs `migration_lead_exports.sql`)
 - `GET  /api/admin/visits` — today's website visits: page-view totals, top pages, top referrers, and the latest events with timestamps (admin + BAM; window is the current day in America/Chicago)
 - `POST /api/admin/businesses` — create an account; if the email already exists (case-insensitive) no duplicate is created and a fresh link for the existing account is returned (admin only)
 - `GET  /api/admin/businesses` — list businesses (BAM receives only accounts created today; no archive of active/canceled accounts)
