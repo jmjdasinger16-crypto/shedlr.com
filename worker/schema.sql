@@ -113,6 +113,8 @@ CREATE TABLE IF NOT EXISTS lead_assignments (
   assigned_at TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT,
+  exported_at TEXT,
+  export_id INTEGER,
   FOREIGN KEY (lead_id) REFERENCES leads(id),
   FOREIGN KEY (business_id) REFERENCES businesses(id),
   FOREIGN KEY (order_id) REFERENCES lead_orders(id)
@@ -121,6 +123,16 @@ CREATE INDEX IF NOT EXISTS idx_assignments_business ON lead_assignments(business
 CREATE INDEX IF NOT EXISTS idx_assignments_lead ON lead_assignments(lead_id);
 CREATE INDEX IF NOT EXISTS idx_assignments_order ON lead_assignments(order_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_assignments_unique ON lead_assignments(lead_id, business_id);
+
+-- Owner CSV exports of a business's leads ("Export new leads" marks lead_assignments.export_id)
+CREATE TABLE IF NOT EXISTS lead_exports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  business_id INTEGER NOT NULL,
+  lead_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  undone_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_lead_exports_business ON lead_exports(business_id);
 
 -- Lead notes (by businesses on their assigned leads)
 CREATE TABLE IF NOT EXISTS lead_notes (

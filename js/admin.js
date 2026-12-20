@@ -633,6 +633,7 @@ async function refreshBusinessLeads(){
     const detail=await api(`/api/admin/businesses/${activeBusiness.id}`);
     activeBusinessDetail=detail;
     renderBusinessLeads(detail.assignments||[]);
+    loadBizExportStatus();
   }catch{}
 }
 
@@ -720,7 +721,9 @@ function openBusiness(id){
   api(`/api/admin/businesses/${id}`).then(detail=>{
     activeBusinessDetail=detail;
     $('[data-business-title]').textContent=detail.business.name||detail.business.email||detail.business.company_name;
+    if(String(bizExportState?.businessId)!==String(id))bizExportState=null;
     renderBusinessLeads(detail.assignments||[]);
+    loadBizExportStatus();
     const resetMessage=$('[data-reset-link-message]');
     if(resetMessage){resetMessage.hidden=true;resetMessage.textContent='';}
     if(role==='retention'){
@@ -758,6 +761,13 @@ const selectedBizLeadIds=new Set();
 let renderedBizLeadIds=[];
 let lastClickedBizLeadId=null;
 let bizLeadsForId=null;
+let bizExportState=null; // owner only: { businessId, new_count, last_export, exported:{lead_id:iso} }
+
+function exportTag(a){
+  if(document.body.dataset.role!=='admin'||!bizExportState||String(bizExportState.businessId)!==String(activeBusiness?.id))return '';
+  const at=bizExportState.exported[a.lead_id];
+  return at?`<span class="export-tag" title="Exported ${esc(fmt(at))}">Exported ${esc(new Date(at).toLocaleDateString(undefined,{month:'short',day:'numeric'}))}</span>`:'<span class="export-tag is-new">Not exported</span>';
+}
 
 function renderBusinessLeads(assignments){
   const list=$('[data-business-leads-list]');
@@ -772,7 +782,7 @@ function renderBusinessLeads(assignments){
   list.innerHTML=assignments.length?assignments.map(a=>{
     const id=String(a.lead_id), on=selectedBizLeadIds.has(id);
     const box=canBulk?`<label class="biz-lead-check"><input type="checkbox" data-business-lead-select="${esc(id)}"${on?' checked':''} aria-label="Select ${esc(a.name||'lead')}"></label>`:'';
-    return `<div class="note-item${canBulk?' biz-lead-item':''}${on?' row-selected':''}" data-business-lead-row="${esc(id)}">${box}<div class="biz-lead-body"><strong>${esc(a.name)}</strong><div>${esc(a.email||'—')} · ${esc(a.phone||'—')}</div><div>${esc(a.message||'')}</div><div class="meta">${catLabel(a.category)} · ${esc(a.city||'—')}${a.state?', '+esc(a.state):''} · Status: ${esc(a.lead_status||a.assignment_status||'—')} · Assigned ${fmt(a.assigned_at)}</div>${readOnly?'':`<button type="button" data-edit-business-lead="${a.lead_id}" style="margin-top:6px">Edit lead</button>`}</div></div>`;
+    return `<div class="note-item${canBulk?' biz-lead-item':''}${on?' row-selected':''}" data-business-lead-row="${esc(id)}">${box}<div class="biz-lead-body"><strong>${esc(a.name)}</strong><div>${esc(a.email||'—')} · ${esc(a.phone||'—')}</div><div>${esc(a.message||'')}</div><div class="meta">${catLabel(a.category)} · ${esc(a.city||'—')}${a.state?', '+esc(a.state):''} · Status: ${esc(a.lead_status||a.assignment_status||'—')} · Assigned ${fmt(a.assigned_at)}${exportTag(a)}</div>${readOnly?'':`<button type="button" data-edit-business-lead="${a.lead_id}" style="margin-top:6px">Edit lead</button>`}</div></div>`;
   }).join(''):'<p class="empty-hint">No leads assigned yet.</p>';
   const toolbar=$('[data-business-leads-toolbar]');
   if(toolbar)toolbar.hidden=!(canBulk&&ids.length);
@@ -785,8 +795,9 @@ function syncBizLeadSelectionUi(){
   const status=$('[data-business-leads-selection-status]');
   const selectAll=$('[data-business-leads-select-all]');
   if(button){button.hidden=count===0;button.textContent=count?`Delete ${count} selected`:'Delete selected';}
+  syncBizExportUi();
   const exportBtn=$('[data-business-leads-export]');
-  if(exportBtn&&!exportBtn.disabled)exportBtn.textContent=count?`Export ${count} selected to CSV`:(renderedBizLeadIds.length>=200?'Export all to CSV':`Export all ${renderedBizLeadIds.length} to CSV`);
+  if(exportBtn&&!exportBtn.disabled)exportBtn.textContent=count?`Export ${count} selected to CSV`:(renderedBizLeadIds.length>=200?'Export all to CSV':`Export all ${renderedBizLeadIds.length} to CSV`);exportBtn.title='Re-download without changing which leads count as exported.';
   if(status&&!status.dataset.busy){
     status.textContent=count?`${count} of ${renderedBizLeadIds.length} assigned lead${renderedBizLeadIds.length===1?'':'s'} selected. Shift-click a checkbox to select a range.`:'';
   }
@@ -825,6 +836,90 @@ $('[data-business-leads-select-all]')?.addEventListener('change',event=>{
   renderedBizLeadIds.forEach(id=>setBizLeadSelected(id,event.target.checked));
   lastClickedBizLeadId=null;
   syncBizLeadSelectionUi();
+});
+
+/* Owner-only: "Export new leads" exports only leads never exported for this business and
+   marks them, so you keep your place and don't re-export (and re-text) the same leads. */
+function syncBizExportUi(){
+  const newBtn=$('[data-business-leads-export-new]');
+  const undoBtn=$('[data-business-leads-export-undo]');
+  const line=$('[data-business-leads-export-status]');
+  const state=bizExportState&&String(bizExportState.businessId)===String(activeBusiness?.id)?bizExportState:null;
+  if(newBtn&&!newBtn.disabled)newBtn.textContent=state?`Export new leads (${state.new_count.toLocaleString()})`:'Export new leads';
+  if(undoBtn&&!undoBtn.disabled)undoBtn.hidden=!state?.last_export;
+  if(line&&!line.dataset.busy){
+    if(!state){line.textContent='';return;}
+    const last=state.last_export;
+    line.textContent=last
+      ?`${state.new_count.toLocaleString()} new lead${state.new_count===1?'':'s'} since the last export (${fmt(last.created_at)}, ${Number(last.lead_count).toLocaleString()} lead${Number(last.lead_count)===1?'':'s'}).`
+      :`${state.new_count.toLocaleString()} lead${state.new_count===1?'':'s'} not exported yet. No exports so far.`;
+  }
+}
+
+async function loadBizExportStatus(){
+  if(document.body.dataset.role!=='admin'||!activeBusiness)return;
+  const businessId=activeBusiness.id;
+  try{
+    const data=await api(`/api/admin/businesses/${businessId}/leads/export-status`);
+    if(String(activeBusiness?.id)!==String(businessId))return;
+    bizExportState={businessId,...data};
+    renderBusinessLeads(activeBusinessDetail?.assignments||[]);
+  }catch(error){
+    const line=$('[data-business-leads-export-status]');if(line)line.textContent=`Couldn't load export history: ${error.message}`;
+  }
+}
+
+function saveBlob(blob,name){
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(blob);link.download=name;
+  document.body.appendChild(link);link.click();link.remove();
+  setTimeout(()=>URL.revokeObjectURL(link.href),2000);
+}
+
+async function exportNewBusinessLeadsCsv(){
+  const button=$('[data-business-leads-export-new]');
+  const line=$('[data-business-leads-export-status]');
+  if(!button||!activeBusiness)return;
+  button.disabled=true;button.textContent='Exporting…';
+  if(line){line.dataset.busy='1';line.textContent='Preparing new leads…';}
+  try{
+    const response=await fetch(`/api/admin/businesses/${activeBusiness.id}/leads/export-new`,{method:'POST',credentials:'same-origin'});
+    if(response.status===401){showLogin();throw new Error('Your session has expired. Please sign in again.');}
+    const isCsv=/text\/csv/.test(response.headers.get('content-type')||'');
+    if(!response.ok||!isCsv){
+      const data=await response.json().catch(()=>({}));
+      if(!response.ok)throw new Error(data.error||`Export failed with status ${response.status}.`);
+      delete line?.dataset.busy;await loadBizExportStatus();
+      if(line)line.textContent=data.message||'No new leads since the last export.';
+      return;
+    }
+    const name=(response.headers.get('content-disposition')||'').match(/filename="([^"]+)"/)?.[1]||`shedlr-new-leads-${activeBusiness.id}.csv`;
+    saveBlob(await response.blob(),name);
+    const count=Number(response.headers.get('x-lead-count')||0);
+    delete line?.dataset.busy;await loadBizExportStatus();
+    if(line)line.textContent=`Downloaded ${count.toLocaleString()} new lead${count===1?'':'s'}. They're now marked as exported. If the import into your CRM fails, use Undo last export.`;
+  }catch(error){
+    if(line){delete line.dataset.busy;line.textContent=error.message;}
+  }finally{
+    if(line)delete line.dataset.busy;
+    button.disabled=false;syncBizExportUi();
+  }
+}
+$('[data-business-leads-export-new]')?.addEventListener('click',exportNewBusinessLeadsCsv);
+
+$('[data-business-leads-export-undo]')?.addEventListener('click',async()=>{
+  const button=$('[data-business-leads-export-undo]');
+  const line=$('[data-business-leads-export-status]');
+  const last=bizExportState?.last_export;
+  if(!button||!activeBusiness||!last)return;
+  if(!confirm(`Undo the export from ${fmt(last.created_at)}? Its ${Number(last.lead_count).toLocaleString()} lead${Number(last.lead_count)===1?'':'s'} will count as new again and be included in the next "Export new leads".`))return;
+  button.disabled=true;
+  try{
+    const data=await api(`/api/admin/businesses/${activeBusiness.id}/leads/exports/${last.id}/undo`,{method:'POST',body:'{}'});
+    await loadBizExportStatus();
+    if(line)line.textContent=`Undone. ${Number(data.leads_restored||0).toLocaleString()} lead${data.leads_restored===1?'':'s'} marked as not exported.`;
+  }catch(error){if(line)line.textContent=error.message;}
+  finally{button.disabled=false;syncBizExportUi();}
 });
 
 /* Owner-only: download this business's leads as CSV. Exports the ticked leads, or every

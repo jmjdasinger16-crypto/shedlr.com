@@ -70,3 +70,66 @@ test("owner can bulk export every lead assigned to a business as CSV", async t =
   const mine = Buffer.from(await (await get(`/api/admin/businesses/1/leads/export?ids=${created.lead_id}`, owner)).arrayBuffer()).subarray(3).toString("utf8");
   assert.ok(mine.includes("\r\nMary Ann,De La Cruz,,mary@example.com,"));
 });
+
+test("Export new leads keeps your place: only unexported leads, marks them, undo restores, owner only", async t => {
+  const root = path.resolve(__dirname, "..");
+  const mf = new Miniflare({
+    modules: true, modulesRoot: root, modulesRules: [{ type: "ESModule", include: ["**/*.js", "**/*.mjs"] }],
+    scriptPath: path.join(root, "worker/src/index.js"), compatibilityDate: "2026-04-26",
+    d1Databases: { DB: "export-new-test" },
+    bindings: { ADMIN_PASSWORD: "owner-test-only", STAFF_PASSWORD: "staff-test-only", ADMIN_SESSION_SECRET: "owner-test-signing-secret" },
+  });
+  t.after(() => mf.dispose());
+  const db = await mf.getD1Database("DB");
+  for (const statement of fs.readFileSync(path.join(root, "worker/schema.sql"), "utf8").replace(/^\s*--.*$/gm, "").split(";").filter(s => s.trim())) await db.prepare(statement).run();
+  const now = new Date().toISOString();
+  await db.prepare("INSERT INTO businesses(id,email,company_name,status,created_at,updated_at) VALUES (1,'a@example.com','Acme','active',?,?),(2,'b@example.com','Other','active',?,?)").bind(now, now, now, now).run();
+  const addLeads = async (from, to, bid = 1) => { const st = []; for (let i = from; i <= to; i++) { st.push(db.prepare("INSERT INTO leads(id,name,phone,category,status,submitted_at) VALUES (?,?,'806-555-0100','roofing','assigned',?)").bind(i, `Lead ${i}`, now)); st.push(db.prepare("INSERT INTO lead_assignments(lead_id,business_id,assigned_at) VALUES (?,?,?)").bind(i, bid, now)); } await db.batch(st); };
+  await addLeads(1, 5);
+  await addLeads(6, 6, 2);
+
+  const login = async pw => (await mf.dispatchFetch("http://localhost/api/admin/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: pw }) })).headers.get("set-cookie").split(";")[0];
+  const call = (method, url, cookie) => mf.dispatchFetch(`http://localhost${url}`, { method, headers: { "Content-Type": "application/json", ...(cookie ? { Cookie: cookie } : {}) }, body: method === "POST" ? "{}" : undefined });
+  const rowsOf = async res => (await res.text()).replace(/^\ufeff/, "").trim().split("\r\n").slice(1).map(l => l.split(",").slice(0, 2).join(" "));
+
+  const staff = await login("staff-test-only");
+  for (const [m, u] of [["GET", "/api/admin/businesses/1/leads/export-status"], ["POST", "/api/admin/businesses/1/leads/export-new"], ["POST", "/api/admin/businesses/1/leads/exports/1/undo"]]) {
+    assert.equal((await call(m, u)).status, 401, u);
+    assert.equal((await call(m, u, staff)).status, 403, u);
+  }
+  const owner = await login("owner-test-only");
+  let status = await (await call("GET", "/api/admin/businesses/1/leads/export-status", owner)).json();
+  assert.deepEqual([status.total, status.new_count, status.last_export], [5, 5, null]);
+
+  const first = await call("POST", "/api/admin/businesses/1/leads/export-new", owner);
+  assert.equal(first.headers.get("x-lead-count"), "5");
+  const firstId = first.headers.get("x-export-id");
+  assert.match(first.headers.get("content-disposition"), /-new-\d+\.csv"/);
+  assert.deepEqual(await rowsOf(first), ["Lead 1", "Lead 2", "Lead 3", "Lead 4", "Lead 5"]);
+
+  const again = await call("POST", "/api/admin/businesses/1/leads/export-new", owner);
+  assert.match(again.headers.get("content-type"), /json/);
+  assert.equal((await again.json()).count, 0);
+
+  await addLeads(7, 8);
+  const second = await call("POST", "/api/admin/businesses/1/leads/export-new", owner);
+  const secondId = second.headers.get("x-export-id");
+  assert.deepEqual(await rowsOf(second), ["Lead 7", "Lead 8"]);
+
+  status = await (await call("GET", "/api/admin/businesses/1/leads/export-status", owner)).json();
+  assert.deepEqual([status.total, status.new_count, status.exported_count, String(status.last_export.id), status.last_export.lead_count], [7, 0, 7, secondId, 2]);
+
+  // Full export still works and doesn't change the markers.
+  assert.equal((await call("GET", "/api/admin/businesses/1/leads/export", owner)).headers.get("x-lead-count"), "7");
+  // Only the latest export can be undone.
+  assert.equal((await call("POST", `/api/admin/businesses/1/leads/exports/${firstId}/undo`, owner)).status, 409);
+  const undo = await call("POST", `/api/admin/businesses/1/leads/exports/${secondId}/undo`, owner);
+  assert.equal((await undo.json()).leads_restored, 2);
+  status = await (await call("GET", "/api/admin/businesses/1/leads/export-status", owner)).json();
+  assert.deepEqual([status.new_count, String(status.last_export.id)], [2, firstId]);
+  assert.deepEqual(await rowsOf(await call("POST", "/api/admin/businesses/1/leads/export-new", owner)), ["Lead 7", "Lead 8"]);
+
+  // Other businesses are tracked separately.
+  status = await (await call("GET", "/api/admin/businesses/2/leads/export-status", owner)).json();
+  assert.deepEqual([status.total, status.new_count], [1, 1]);
+});
