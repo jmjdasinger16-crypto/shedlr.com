@@ -29,6 +29,12 @@ const htmlHeaders = {
 
 const server = http.createServer((req, res) => {
   let urlPath = req.url.split('?')[0];
+  // Retired page: old bookmarks and search results go to the homepage.
+  if (/^\/meet-our-ceo(?:\.html)?\/?$/i.test(urlPath)) {
+    res.writeHead(301, { location: '/' });
+    res.end();
+    return;
+  }
   if (urlPath === '/') urlPath = '/index.html';
   // New public name; the original URL and API remain available for existing users.
   if (/^\/bam-portal(?:\/|\.html)?$/.test(urlPath)) urlPath = '/bam-training.html';
